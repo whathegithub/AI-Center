@@ -1,0 +1,230 @@
+export type ProjectStatus = 'active' | 'paused' | 'archived';
+export type ProjectStage = 'ready' | 'wip' | 'experiment' | 'shelved';
+export type PathState = 'ok' | 'missing';
+export type SummarySource = 'auto' | 'manual';
+export type CollectorName = 'git' | 'manifest' | 'changelog' | 'filetree';
+export type NoteKind = 'progress' | 'decision' | 'abandon' | 'milestone';
+
+export type EventType =
+  | 'commit'
+  | 'head_reset'
+  | 'branch_switch'
+  | 'worktree_change'
+  | 'file_change'
+  | 'version_change'
+  | 'tag_added'
+  | 'changelog_updated'
+  | 'dep_added'
+  | 'dep_removed'
+  | 'dep_changed'
+  | 'lockfile_changed'
+  | 'path_missing'
+  | 'path_restored';
+
+export interface ProjectRow {
+  id: string;
+  path: string;
+  path_key: string;
+  name: string;
+  summary: string | null;
+  summary_source: SummarySource | null;
+  stack: string | null;
+  status: ProjectStatus;
+  stage: ProjectStage;
+  icon: string | null;
+  accent: string | null;
+  run_command: string | null;
+  preview_url: string | null;
+  path_state: PathState;
+  pinned: number;
+  tags: string | null;
+  last_seen_at: number | null;
+  last_active_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProjectRuntimeDTO {
+  running: boolean;
+  pid: number | null;
+  command: string | null;
+  url: string | null;
+  startedAt: number | null;
+  exitCode: number | null;
+}
+
+export interface ProjectDTO {
+  id: string;
+  path: string;
+  name: string;
+  summary: string | null;
+  summarySource: SummarySource | null;
+  stack: string[];
+  status: ProjectStatus;
+  stage: ProjectStage;
+  icon: string;
+  accent: string;
+  runCommand: string | null;
+  detectedRunCommand: string | null;
+  previewUrl: string | null;
+  pathState: PathState;
+  pinned: boolean;
+  tags: string[];
+  lastSeenAt: number | null;
+  lastActiveAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  unreadCount: number;
+  stalled: boolean;
+  currentBranch: string | null;
+  latestCommit: { hash: string; subject: string; date: number } | null;
+  dirtyCount: number;
+  degradedWatcher: boolean;
+  runtime: ProjectRuntimeDTO;
+}
+
+export interface EventRow {
+  id: number;
+  project_id: string;
+  type: EventType;
+  dedupe_key: string;
+  occurred_at: number;
+  detected_at: number;
+  backfill: number;
+  title: string;
+  payload: string | null;
+  work_session_id: number | null;
+}
+
+export interface EventDTO {
+  id: number;
+  projectId: string;
+  type: EventType;
+  dedupeKey: string;
+  occurredAt: number;
+  detectedAt: number;
+  backfill: boolean;
+  title: string;
+  payload: Record<string, unknown> | null;
+  workSessionId: number | null;
+}
+
+export interface WorkSessionMetrics {
+  topDirs: string[];
+  depAdded: number;
+  depRemoved: number;
+  depChanged: number;
+  versionChanges: string[];
+  tagsAdded: string[];
+}
+
+export interface WorkSessionRow {
+  id: number;
+  project_id: string;
+  started_at: number;
+  ended_at: number | null;
+  commit_count: number;
+  file_count: number;
+  metrics: string | null;
+  summary: string | null;
+  edited: number;
+}
+
+export interface WorkSessionDTO {
+  id: number;
+  projectId: string;
+  startedAt: number;
+  endedAt: number | null;
+  commitCount: number;
+  fileCount: number;
+  metrics: WorkSessionMetrics;
+  summary: string;
+  edited: boolean;
+  events: EventDTO[];
+}
+
+export interface NoteRow {
+  id: number;
+  project_id: string;
+  kind: NoteKind;
+  content: string;
+  pinned: number;
+  created_at: number;
+}
+
+export interface NoteDTO {
+  id: number;
+  projectId: string;
+  kind: NoteKind;
+  content: string;
+  pinned: boolean;
+  createdAt: number;
+}
+
+export interface RootRow {
+  id: number;
+  path: string;
+  depth: number;
+  created_at: number;
+}
+
+export interface GitCommitInfo {
+  hash: string;
+  author: string;
+  date: number;
+  subject: string;
+  filesChanged: number;
+  insertions: number;
+  deletions: number;
+  files: string[];
+}
+
+export interface GitSnapshot {
+  isRepo: boolean;
+  gitDir: string | null;
+  gitCommonDir: string | null;
+  branch: string | null;
+  detached: boolean;
+  unborn: boolean;
+  head: string | null;
+  branchTips: Record<string, string>;
+  worktree: {
+    added: string[];
+    modified: string[];
+    deleted: string[];
+    total: number;
+    hash: string;
+  };
+  tags: Record<string, string>;
+  recentCommits?: GitCommitInfo[];
+  overflowCommits?: number;
+}
+
+export interface ManifestFileSnapshot {
+  file: string;
+  kind: string;
+  version: string | null;
+  description: string | null;
+  deps: Record<string, { version: string; scope: string }>;
+}
+
+export interface ManifestSnapshot {
+  files: Record<string, ManifestFileSnapshot>;
+  locks: Record<string, string>;
+}
+
+export interface ChangelogSnapshot {
+  files: Record<string, string>;
+}
+
+export interface FileTreeEntry {
+  size: number;
+  mtimeMs: number;
+  hash?: string;
+}
+
+export interface FileTreeSnapshot {
+  truncated: boolean;
+  totalFiles: number;
+  entries: Record<string, FileTreeEntry>;
+}

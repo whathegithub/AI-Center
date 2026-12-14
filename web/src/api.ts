@@ -1,0 +1,294 @@
+export type ProjectStage = 'ready' | 'wip' | 'experiment' | 'shelved';
+
+export interface ProjectRuntime {
+  running: boolean;
+  pid: number | null;
+  command: string | null;
+  url: string | null;
+  startedAt: number | null;
+  exitCode: number | null;
+}
+
+export interface Project {
+  id: string;
+  path: string;
+  name: string;
+  summary: string | null;
+  summarySource: 'auto' | 'manual' | null;
+  stack: string[];
+  status: 'active' | 'paused' | 'archived';
+  stage: ProjectStage;
+  icon: string;
+  accent: string;
+  runCommand: string | null;
+  detectedRunCommand: string | null;
+  previewUrl: string | null;
+  pathState: 'ok' | 'missing';
+  pinned: boolean;
+  tags: string[];
+  lastSeenAt: number | null;
+  lastActiveAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  unreadCount: number;
+  stalled: boolean;
+  currentBranch: string | null;
+  latestCommit: { hash: string; subject: string; date: number } | null;
+  dirtyCount: number;
+  degradedWatcher: boolean;
+  runtime: ProjectRuntime;
+}
+
+export interface LedgerEvent {
+  id: number;
+  projectId: string;
+  type: string;
+  dedupeKey: string;
+  occurredAt: number;
+  detectedAt: number;
+  backfill: boolean;
+  title: string;
+  payload: Record<string, unknown> | null;
+  workSessionId: number | null;
+}
+
+export interface WorkSession {
+  id: number;
+  projectId: string;
+  startedAt: number;
+  endedAt: number | null;
+  commitCount: number;
+  fileCount: number;
+  metrics: {
+    topDirs: string[];
+    depAdded: number;
+    depRemoved: number;
+    depChanged: number;
+    versionChanges: string[];
+    tagsAdded: string[];
+  };
+  summary: string;
+  edited: boolean;
+  events: LedgerEvent[];
+}
+
+export interface Note {
+  id: number;
+  projectId: string;
+  kind: 'progress' | 'decision' | 'abandon' | 'milestone';
+  content: string;
+  pinned: boolean;
+  createdAt: number;
+}
+
+export interface Dossier {
+  project: Project;
+  pinnedProgress: Note | null;
+  workSessions: WorkSession[];
+  orphanEvents: LedgerEvent[];
+  notes: Note[];
+}
+
+export interface AppSettings {
+  pollIntervalSec: number;
+  debounceMs: number;
+  sessionGapMinutes: number;
+  stalledDays: number;
+  maxWatchFiles: number;
+  backfillCommits: number;
+  ignores: string[];
+  notificationsEnabled: boolean;
+  retentionDays: number;
+  llmSummaryEnabled: boolean;
+  llmApiUrl: string;
+  llmModel: string;
+  llmApiKey: string;
+}
+
+export interface SystemStatus {
+  driver: string;
+  sseClients: number;
+  projects: { total: number; active: number; missing: number };
+  scheduler: {
+    lastPollAt: number | null;
+    inFlightCount: number;
+    queueLength: number;
+    degradedWatchers: Record<string, string>;
+    permissionWarnings: Record<string, string>;
+  };
+}
+
+export interface LogLine {
+  ts: number;
+  stream: 'stdout' | 'stderr' | 'system';
+  text: string;
+}
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init?.headers,
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `请求失败 (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  listProjects: (includeArchived = false) =>
+    req<{ projects: Project[] }>(`/api/projects${includeArchived ? '?includeArchived=1' : ''}`),
+  importProjects: (paths: string[]) =>
+    req<{ created: Project[]; skipped: Array<{ path: string; reason: string }> }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+  patchProject: (id: string, body: Record<string, unknown>) =>
+    req<{ project: Project }>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteProject: (id: string) => req<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
+  markProjectSeen: (id: string) =>
+    req<{ ok: boolean; lastSeenAt: number }>(`/api/projects/${id}/seen`, { method: 'POST' }),
+  getDossier: (id: string) => req<Dossier>(`/api/projects/${id}/dossier`),
+  getReadme: (id: string) =>
+    req<{ readme: { file: string; content: string } | null; detectedRunCommand: string | null }>(
+      `/api/projects/${id}/readme`,
+    ),
+  runProject: (id: string, command?: string) =>
+    req<{ runtime: ProjectRuntime }>(`/api/projects/${id}/run`, {
+      method: 'POST',
+      body: JSON.stringify(command ? { command } : {}),
+    }),
+  stopProject: (id: string) =>
+    req<{ runtime: ProjectRuntime }>(`/api/projects/${id}/stop`, { method: 'POST' }),
+  getLogs: (id: string) => req<{ runtime: ProjectRuntime; logs: LogLine[] }>(`/api/projects/${id}/logs`),
+  openProject: (id: string, target: 'finder' | 'terminal' | 'cursor' | 'vscode') =>
+    req<{ ok: boolean }>(`/api/projects/${id}/open`, {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    }),
+  patchWorkSession: (id: number, body: { summary?: string; generateLlm?: boolean }) =>
+    req<{ ok: boolean; summary: string }>(`/api/work-sessions/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  addNote: (projectId: string, body: { kind: Note['kind']; content: string; pinned?: boolean }) =>
+    req<{ note: Note }>(`/api/projects/${projectId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  patchNote: (id: number, body: { content?: string; kind?: Note['kind']; pinned?: boolean }) =>
+    req<{ note: Note }>(`/api/notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteNote: (id: number) => req<{ ok: boolean }>(`/api/notes/${id}`, { method: 'DELETE' }),
+  listFs: (targetPath?: string) =>
+    req<{
+      currentPath: string;
+      parentPath: string | null;
+      isProject: boolean;
+      imported: boolean;
+      entries: Array<{ name: string; path: string; isProject: boolean; isGit: boolean; imported: boolean }>;
+    }>(`/api/fs/list${targetPath ? `?path=${encodeURIComponent(targetPath)}` : ''}`),
+  listRoots: () => req<{ roots: Array<{ id: number; path: string; depth: number; created_at: number }> }>('/api/roots'),
+  scanDiscovery: (body: { mode: 'container' | 'home'; path?: string; depth: number; saveRoot?: boolean }) =>
+    req<{
+      rootPath: string;
+      truncated: boolean;
+      candidates: Array<{ path: string; name: string; isGit: boolean; manifests: string[]; imported: boolean }>;
+    }>('/api/discovery/scan', { method: 'POST', body: JSON.stringify(body) }),
+  search: (q: string) =>
+    req<{
+      query: string;
+      groups: Array<{
+        projectId: string;
+        projectName: string;
+        projectPath: string;
+        items: Array<{ entityType: 'project' | 'event' | 'note'; entityId: string; occurredAt: number; snippet: string }>;
+      }>;
+    }>(`/api/search?q=${encodeURIComponent(q)}`),
+  getStatus: () => req<SystemStatus>('/api/status'),
+  getSettings: () => req<{ settings: AppSettings }>('/api/settings'),
+  saveSettings: (patch: Partial<AppSettings>) =>
+    req<{ settings: AppSettings }>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+};
+
+export const STAGE_META: Record<ProjectStage, { label: string; pill: string }> = {
+  ready: { label: '可用', pill: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/20' },
+  wip: { label: '进行中', pill: 'bg-blue-500/12 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500/20' },
+  experiment: { label: '实验中', pill: 'bg-violet-500/12 text-violet-700 dark:text-violet-300 ring-1 ring-violet-500/20' },
+  shelved: { label: '已搁置', pill: 'bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 ring-1 ring-zinc-500/20' },
+};
+
+export const ACCENT_STYLES: Record<string, { banner: string; iconBg: string; dot: string }> = {
+  indigo: {
+    banner: 'from-indigo-500/15 via-blue-500/8 to-transparent',
+    iconBg: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300',
+    dot: 'bg-indigo-500',
+  },
+  emerald: {
+    banner: 'from-emerald-500/15 via-teal-500/8 to-transparent',
+    iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+    dot: 'bg-emerald-500',
+  },
+  amber: {
+    banner: 'from-amber-500/18 via-orange-500/8 to-transparent',
+    iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
+    dot: 'bg-amber-500',
+  },
+  rose: {
+    banner: 'from-rose-500/15 via-pink-500/8 to-transparent',
+    iconBg: 'bg-rose-500/15 text-rose-600 dark:text-rose-300',
+    dot: 'bg-rose-500',
+  },
+  sky: {
+    banner: 'from-sky-500/15 via-cyan-500/8 to-transparent',
+    iconBg: 'bg-sky-500/15 text-sky-600 dark:text-sky-300',
+    dot: 'bg-sky-500',
+  },
+  violet: {
+    banner: 'from-violet-500/15 via-purple-500/8 to-transparent',
+    iconBg: 'bg-violet-500/15 text-violet-600 dark:text-violet-300',
+    dot: 'bg-violet-500',
+  },
+};
+
+export const ICON_CHOICES = ['🚀', '⚡', '🧩', '🛠️', '✨', '📦', '🎯', '🔮', '🤖', '🎨', '📊', '🌐', '🧠', '📱'];
+
+export function formatRelativeTime(ts: number | null): string {
+  if (!ts) return '—';
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return '刚刚';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
+  const days = Math.floor(diff / 86_400_000);
+  if (days < 30) return `${days} 天前`;
+  return new Date(ts).toLocaleDateString('zh-CN');
+}
+
+export function formatDateTime(ts: number): string {
+  return new Date(ts).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const EVENT_TYPE_LABEL: Record<string, string> = {
+  commit: '提交',
+  head_reset: '重置',
+  branch_switch: '分支',
+  worktree_change: '工作区',
+  file_change: '文件',
+  version_change: '版本',
+  tag_added: '标签',
+  changelog_updated: '日志',
+  dep_added: '加依赖',
+  dep_removed: '删依赖',
+  dep_changed: '升依赖',
+  lockfile_changed: '锁文件',
+  path_missing: '失联',
+  path_restored: '恢复',
+};
