@@ -81,6 +81,38 @@ export async function openProjectIn(projectPath: string, target: OpenTarget): Pr
   throw new Error('当前平台暂不支持该快捷打开方式');
 }
 
+export async function pickNativeFolders(): Promise<{ paths: string[]; cancelled: boolean }> {
+  if (process.platform !== 'darwin') {
+    throw new Error('当前系统暂不支持原生文件夹选择窗口');
+  }
+  const script = [
+    'set chosenFolders to choose folder with prompt "选择要添加到作品展架的项目目录（按住 ⌘ 可多选）" with multiple selections allowed',
+    'set output to ""',
+    'repeat with f in chosenFolders',
+    '  set output to output & POSIX path of f & linefeed',
+    'end repeat',
+    'return output',
+  ].join('\n');
+
+  try {
+    const { stdout } = await execFileAsync('osascript', ['-e', script], {
+      timeout: 120_000,
+    });
+    const paths = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((p) => (p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p));
+    return { paths: [...new Set(paths)], cancelled: false };
+  } catch (err) {
+    const msg = String((err as { stderr?: string; message?: string })?.stderr ?? (err as Error)?.message ?? '');
+    if (msg.includes('-128') || msg.toLowerCase().includes('cancel')) {
+      return { paths: [], cancelled: true };
+    }
+    throw new Error(`无法打开系统选择窗口：${msg.trim() || '请检查权限'}`);
+  }
+}
+
 export function readProjectReadme(projectPath: string): { file: string; content: string } | null {
   for (const name of ['README.md', 'readme.md', 'README.MD', 'README.txt', 'README']) {
     const full = path.join(projectPath, name);

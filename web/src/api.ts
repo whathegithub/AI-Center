@@ -9,6 +9,85 @@ export interface ProjectRuntime {
   exitCode: number | null;
 }
 
+export interface ProjectCommand {
+  label: string;
+  command: string;
+}
+
+export interface ProjectAnalysis {
+  summary: string;
+  features: string[];
+  runCommand: string | null;
+  source: 'llm' | 'heuristic';
+  analyzedAt: number;
+}
+
+export interface EnvKeyStatus {
+  key: string;
+  filled: boolean;
+  source: string;
+}
+
+export interface ExternalPortInfo {
+  port: number;
+  pid: number;
+  command: string;
+  url: string;
+}
+
+export interface ProjectInspect {
+  envKeys: EnvKeyStatus[];
+  detectedCommands: ProjectCommand[];
+  externalPorts: ExternalPortInfo[];
+  detectedRepoUrl: string | null;
+}
+
+export type ConfigBoardTone = 'ready' | 'todo' | 'warn' | 'info';
+
+export interface ConfigBoardItem {
+  id: string;
+  label: string;
+  value: string | null;
+  detail: string | null;
+  tone: ConfigBoardTone;
+  code: boolean;
+  copyable: boolean;
+  href: string | null;
+}
+
+export interface ConfigBoardSection {
+  id: string;
+  title: string;
+  description: string | null;
+  items: ConfigBoardItem[];
+  emptyText: string;
+}
+
+export interface ConfigBoardManualItem {
+  id: string;
+  label: string;
+  value: string;
+  note: string | null;
+  done: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ConfigBoardManualItemInput {
+  id: string;
+  label: string;
+  value: string;
+  note?: string | null;
+  done?: boolean;
+}
+
+export interface ConfigBoardPayload {
+  generatedAt: number;
+  sections: ConfigBoardSection[];
+  counts: { ready: number; todo: number; warn: number; info: number };
+  manual: { note: string; items: ConfigBoardManualItem[] };
+}
+
 export interface Project {
   id: string;
   path: string;
@@ -23,6 +102,11 @@ export interface Project {
   runCommand: string | null;
   detectedRunCommand: string | null;
   previewUrl: string | null;
+  coverUrl: string | null;
+  repoUrl: string | null;
+  deployUrl: string | null;
+  commands: ProjectCommand[];
+  aiProfile: ProjectAnalysis | null;
   pathState: 'ok' | 'missing';
   pinned: boolean;
   tags: string[];
@@ -157,6 +241,33 @@ export const api = {
     req<{ readme: { file: string; content: string } | null; detectedRunCommand: string | null }>(
       `/api/projects/${id}/readme`,
     ),
+  uploadCover: (id: string, dataUrl: string) =>
+    req<{ coverUrl: string }>(`/api/projects/${id}/cover`, {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl }),
+    }),
+  deleteCover: (id: string) =>
+    req<{ ok: boolean }>(`/api/projects/${id}/cover`, { method: 'DELETE' }),
+  captureCover: (id: string, url?: string) =>
+    req<{ coverUrl: string }>(`/api/projects/${id}/capture`, {
+      method: 'POST',
+      body: JSON.stringify(url ? { url } : {}),
+    }),
+  analyzeProject: (id: string) =>
+    req<{ analysis: ProjectAnalysis; project: Project }>(`/api/projects/${id}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  inspectProject: (id: string) => req<ProjectInspect>(`/api/projects/${id}/inspect`),
+  getConfigBoard: (id: string) => req<ConfigBoardPayload>(`/api/projects/${id}/config-board`),
+  saveConfigBoard: (
+    id: string,
+    body: { note?: string; items?: ConfigBoardManualItemInput[] },
+  ) =>
+    req<ConfigBoardPayload>(`/api/projects/${id}/config-board`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
   runProject: (id: string, command?: string) =>
     req<{ runtime: ProjectRuntime }>(`/api/projects/${id}/run`, {
       method: 'POST',
@@ -183,6 +294,8 @@ export const api = {
   patchNote: (id: number, body: { content?: string; kind?: Note['kind']; pinned?: boolean }) =>
     req<{ note: Note }>(`/api/notes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteNote: (id: number) => req<{ ok: boolean }>(`/api/notes/${id}`, { method: 'DELETE' }),
+  pickNativeFolders: () =>
+    req<{ paths: string[]; cancelled: boolean }>('/api/fs/pick-folders', { method: 'POST' }),
   listFs: (targetPath?: string) =>
     req<{
       currentPath: string;

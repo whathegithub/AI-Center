@@ -88,6 +88,63 @@ export function SettingsModal({ onClose }: Props) {
                 </label>
               </div>
 
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3.5 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      AI 项目解读（可选）
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-zinc-400 mt-0.5">
+                      接入任意 OpenAI 兼容接口；未启用或调用失败时自动回退本地启发式分析。
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 shrink-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.llmSummaryEnabled}
+                      onChange={(e) =>
+                        setSettings({ ...settings, llmSummaryEnabled: e.target.checked })
+                      }
+                    />
+                    启用
+                  </label>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-xs text-zinc-500">API 地址</span>
+                  <input
+                    value={settings.llmApiUrl}
+                    onChange={(e) => setSettings({ ...settings, llmApiUrl: e.target.value })}
+                    placeholder="https://api.openai.com/v1"
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1">
+                    <span className="text-xs text-zinc-500">模型</span>
+                    <input
+                      value={settings.llmModel}
+                      onChange={(e) => setSettings({ ...settings, llmModel: e.target.value })}
+                      placeholder="gpt-4o-mini"
+                      className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs text-zinc-500">API Key</span>
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={settings.llmApiKey}
+                      onChange={(e) => setSettings({ ...settings, llmApiKey: e.target.value })}
+                      placeholder="sk-…"
+                      className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 font-mono text-xs"
+                    />
+                  </label>
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  API Key 仅保存在本机 SQLite，只会在调用你填写的 API 地址时发送。
+                </p>
+              </div>
+
               <div className="flex items-center justify-between pt-2">
                 <span className="text-xs text-emerald-600">{saved ? '已保存' : ''}</span>
                 <button

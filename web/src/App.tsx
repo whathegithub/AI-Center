@@ -26,7 +26,7 @@ export function App() {
 
   const [selected, setSelected] = useState<{
     id: string;
-    tab: 'readme' | 'run' | 'notes' | 'activity';
+    tab: 'board' | 'readme' | 'run' | 'notes' | 'activity';
   } | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -116,6 +116,9 @@ export function App() {
       const localMatch =
         p.name.toLowerCase().includes(q) ||
         (p.summary ?? '').toLowerCase().includes(q) ||
+        (p.aiProfile?.summary ?? '').toLowerCase().includes(q) ||
+        (p.repoUrl ?? '').toLowerCase().includes(q) ||
+        (p.deployUrl ?? '').toLowerCase().includes(q) ||
         p.stack.some((s) => s.toLowerCase().includes(q)) ||
         p.path.toLowerCase().includes(q);
       return localMatch || Boolean(ftsHitIds?.has(p.id));
@@ -250,8 +253,13 @@ export function App() {
               <ProjectCard
                 key={project.id}
                 project={project}
-                onSelect={(p, tab = 'readme') => setSelected({ id: p.id, tab })}
+                onSelect={(p, tab = 'board') => setSelected({ id: p.id, tab })}
                 onRefresh={() => setRefreshTick((t) => t + 1)}
+                onRemoved={(id) => {
+                  setProjects((prev) => prev.filter((p) => p.id !== id));
+                  if (selected?.id === id) setSelected(null);
+                  setRefreshTick((t) => t + 1);
+                }}
               />
             ))}
           </div>
@@ -266,6 +274,11 @@ export function App() {
           logTick={logTick}
           onClose={() => setSelected(null)}
           onChanged={() => setRefreshTick((t) => t + 1)}
+          onRemoved={(id) => {
+            setProjects((prev) => prev.filter((p) => p.id !== id));
+            setSelected(null);
+            setRefreshTick((t) => t + 1);
+          }}
         />
       )}
 

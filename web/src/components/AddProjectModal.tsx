@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUp, Check, Folder, FolderSearch, Plus, X } from 'lucide-react';
+import { ArrowUp, Check, Folder, FolderOpen, FolderSearch, Plus, X } from 'lucide-react';
 import { api } from '../api';
 
 interface Props {
@@ -12,6 +12,7 @@ export function AddProjectModal({ onClose, onImported }: Props) {
   const [pasteText, setPasteText] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pickingNative, setPickingNative] = useState(false);
 
   // Directory browser
   const [fsData, setFsData] = useState<{
@@ -74,6 +75,20 @@ export function AddProjectModal({ onClose, onImported }: Props) {
     }
   };
 
+  const handlePickNative = async () => {
+    setPickingNative(true);
+    setMessage(null);
+    try {
+      const res = await api.pickNativeFolders();
+      if (res.cancelled || res.paths.length === 0) return;
+      await doImport(res.paths);
+    } catch (err) {
+      setMessage((err as Error).message);
+    } finally {
+      setPickingNative(false);
+    }
+  };
+
   const handlePasteSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const paths = pasteText
@@ -121,27 +136,39 @@ export function AddProjectModal({ onClose, onImported }: Props) {
           </button>
         </div>
 
-        <div className="px-5 pt-3 flex gap-1.5 border-b border-zinc-100 dark:border-zinc-800 pb-3">
-          {[
-            { id: 'paste', label: '粘贴路径' },
-            { id: 'browse', label: '浏览目录' },
-            { id: 'scan', label: '批量扫描' },
-          ].map((t) => (
-            <button
-              key={t.id}
-              onClick={() => {
-                setTab(t.id as typeof tab);
-                setMessage(null);
-              }}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                tab === t.id
-                  ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="px-5 pt-4 pb-3 border-b border-zinc-100 dark:border-zinc-800 space-y-3">
+          <button
+            type="button"
+            onClick={handlePickNative}
+            disabled={pickingNative || busy}
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-700 dark:hover:bg-white text-white dark:text-zinc-900 px-4 py-2.5 text-sm font-medium shadow-xs transition disabled:opacity-50 cursor-pointer"
+          >
+            <FolderOpen className="w-4 h-4" />
+            {pickingNative ? '请在弹出的系统窗口中选择目录…' : '打开系统窗口选择项目文件夹（支持多选）'}
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            {[
+              { id: 'paste', label: '粘贴路径' },
+              { id: 'browse', label: '网页浏览' },
+              { id: 'scan', label: '批量扫描' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                onClick={() => {
+                  setTab(t.id as typeof tab);
+                  setMessage(null);
+                }}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  tab === t.id
+                    ? 'bg-zinc-200/80 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800/60'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="p-5 space-y-4">

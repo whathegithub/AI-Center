@@ -35,6 +35,12 @@ export interface ProjectRow {
   accent: string | null;
   run_command: string | null;
   preview_url: string | null;
+  cover_updated_at: number | null;
+  repo_url: string | null;
+  deploy_url: string | null;
+  commands: string | null;
+  ai_profile: string | null;
+  config_board: string | null;
   path_state: PathState;
   pinned: number;
   tags: string | null;
@@ -53,6 +59,19 @@ export interface ProjectRuntimeDTO {
   exitCode: number | null;
 }
 
+export interface ProjectCommandDTO {
+  label: string;
+  command: string;
+}
+
+export interface ProjectAIProfileDTO {
+  summary: string;
+  features: string[];
+  runCommand: string | null;
+  source: 'llm' | 'heuristic';
+  analyzedAt: number;
+}
+
 export interface ProjectDTO {
   id: string;
   path: string;
@@ -67,6 +86,11 @@ export interface ProjectDTO {
   runCommand: string | null;
   detectedRunCommand: string | null;
   previewUrl: string | null;
+  coverUrl: string | null;
+  repoUrl: string | null;
+  deployUrl: string | null;
+  commands: ProjectCommandDTO[];
+  aiProfile: ProjectAIProfileDTO | null;
   pathState: PathState;
   pinned: boolean;
   tags: string[];
@@ -81,6 +105,64 @@ export interface ProjectDTO {
   dirtyCount: number;
   degradedWatcher: boolean;
   runtime: ProjectRuntimeDTO;
+}
+
+export type ConfigBoardTone = 'ready' | 'todo' | 'warn' | 'info';
+
+export interface ConfigBoardItem {
+  id: string;
+  label: string;
+  value: string | null;
+  detail: string | null;
+  tone: ConfigBoardTone;
+  code: boolean;
+  copyable: boolean;
+  href: string | null;
+}
+
+export interface ConfigBoardSection {
+  id: string;
+  title: string;
+  description: string | null;
+  items: ConfigBoardItem[];
+  emptyText: string;
+}
+
+export interface ConfigBoardManualItem {
+  id: string;
+  label: string;
+  value: string;
+  note: string | null;
+  done: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ConfigBoardManualItemInput {
+  id: string;
+  label: string;
+  value: string;
+  note?: string | null;
+  done?: boolean;
+}
+
+export interface ConfigBoardStore {
+  note: string;
+  items: ConfigBoardManualItem[];
+}
+
+export interface ConfigBoardCounts {
+  ready: number;
+  todo: number;
+  warn: number;
+  info: number;
+}
+
+export interface ConfigBoardPayload {
+  generatedAt: number;
+  sections: ConfigBoardSection[];
+  counts: ConfigBoardCounts;
+  manual: ConfigBoardStore;
 }
 
 export interface EventRow {

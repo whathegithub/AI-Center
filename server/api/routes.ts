@@ -10,15 +10,32 @@ import {
   deleteSearchEntry,
   upsertSearchEntry,
 } from '../db/schema.js';
+import { analyzeProject } from '../analyzer/index.js';
 import type { CollectionScheduler } from '../collectors/scheduler.js';
+import {
+  buildConfigBoard,
+  parseConfigBoardStore,
+  serializeConfigBoardStore,
+} from '../configBoard.js';
 import { isPathAllowedForBrowse, listSubdirectories, scanForProjects } from '../discovery/index.js';
 import { generateLlmSessionSummary } from '../dossier/sessions.js';
 import {
   detectRunCommand,
   openProjectIn,
+  pickNativeFolders,
   readProjectReadme,
   type ProcessRunner,
 } from '../runner/index.js';
+import {
+  captureUrlScreenshot,
+  deleteCoverFile,
+  detectExternalPorts,
+  detectGitRemoteUrl,
+  detectProjectCommands,
+  inspectEnvFiles,
+  readCoverFile,
+  saveCoverBase64,
+} from '../runner/inspect.js';
 import type { SseHub } from '../sse.js';
 import type {
   EventDTO,
@@ -26,6 +43,8 @@ import type {
   GitSnapshot,
   NoteDTO,
   NoteRow,
+  ProjectAIProfileDTO,
+  ProjectCommandDTO,
   ProjectDTO,
   ProjectRow,
   RootRow,
@@ -141,6 +160,11 @@ function buildProjectDTO(
     runCommand: row.run_command,
     detectedRunCommand,
     previewUrl: row.preview_url,
+    coverUrl: row.cover_updated_at ? `/api/projects/${row.id}/cover?v=${row.cover_updated_at}` : null,
+    repoUrl: row.repo_url ?? null,
+    deployUrl: row.deploy_url ?? null,
+    commands: parseJson<ProjectCommandDTO[]>(row.commands, []),
+    aiProfile: parseJson<ProjectAIProfileDTO | null>(row.ai_profile, null),
     pathState: row.path_state,
     pinned: row.pinned === 1,
     tags: parseJson<string[]>(row.tags, []),
@@ -205,7 +229,7 @@ export function registerApiRoutes(
     paths: z.array(z.string().min(1)).optional(),
   });
 
-  app.post('/api/projects', (req, reply) => {
+  app.post('/api/projects', async (req, reply) => {
     const parsed = importSchema.safeParse(req.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: '无效的路径参数' });
@@ -251,14 +275,16 @@ export function registerApiRoutes(
 
       const id = crypto.randomUUID();
       const name = path.basename(norm.path) || norm.path;
+      const detectedRepoUrl = await detectGitRemoteUrl(norm.path).catch(() => null);
       db.run(
         `INSERT INTO projects
-          (id, path, path_key, name, status, path_state, pinned, tags, last_seen_at, last_active_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'active', 'ok', 0, '[]', ?, ?, ?, ?)`,
+          (id, path, path_key, name, status, repo_url, path_state, pinned, tags, last_seen_at, last_active_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'active', ?, 'ok', 0, '[]', ?, ?, ?, ?)`,
         id,
         norm.path,
         norm.pathKey,
         name,
+        detectedRepoUrl,
         now,
         now,
         now,
@@ -287,6 +313,17 @@ export function registerApiRoutes(
     accent: z.string().max(24).nullable().optional(),
     runCommand: z.string().max(300).nullable().optional(),
     previewUrl: z.string().max(300).nullable().optional(),
+    repoUrl: z.string().max(500).nullable().optional(),
+    deployUrl: z.string().max(500).nullable().optional(),
+    commands: z
+      .array(
+        z.object({
+          label: z.string().min(1).max(60),
+          command: z.string().min(1).max(300),
+        }),
+      )
+      .max(20)
+      .optional(),
     pinned: z.boolean().optional(),
     tags: z.array(z.string().min(1).max(40)).max(20).optional(),
     path: z.string().min(1).optional(),
@@ -335,6 +372,12 @@ export function registerApiRoutes(
     const nextAccent = data.accent !== undefined ? data.accent : existing.accent;
     const nextRunCommand = data.runCommand !== undefined ? data.runCommand : existing.run_command;
     const nextPreviewUrl = data.previewUrl !== undefined ? data.previewUrl : existing.preview_url;
+    const nextRepoUrl =
+      data.repoUrl !== undefined ? (data.repoUrl?.trim() || null) : existing.repo_url;
+    const nextDeployUrl =
+      data.deployUrl !== undefined ? (data.deployUrl?.trim() || null) : existing.deploy_url;
+    const nextCommands =
+      data.commands !== undefined ? JSON.stringify(data.commands) : existing.commands;
     const nextPinned = data.pinned !== undefined ? (data.pinned ? 1 : 0) : existing.pinned;
     const nextTags = data.tags !== undefined ? JSON.stringify(data.tags) : existing.tags;
 
@@ -342,7 +385,7 @@ export function registerApiRoutes(
       `UPDATE projects
        SET path = ?, path_key = ?, path_state = ?, name = ?, summary = ?, summary_source = ?,
            status = ?, stage = ?, icon = ?, accent = ?, run_command = ?, preview_url = ?,
-           pinned = ?, tags = ?, updated_at = ?
+           repo_url = ?, deploy_url = ?, commands = ?, pinned = ?, tags = ?, updated_at = ?
        WHERE id = ?`,
       nextPath,
       nextPathKey,
@@ -356,6 +399,9 @@ export function registerApiRoutes(
       nextAccent,
       nextRunCommand,
       nextPreviewUrl,
+      nextRepoUrl,
+      nextDeployUrl,
+      nextCommands,
       nextPinned,
       nextTags,
       now,
@@ -392,12 +438,245 @@ export function registerApiRoutes(
 
     await runner.stop(id);
     scheduler.unwatchProject(id);
+    deleteCoverFile(id);
     db.transaction(() => {
       deleteProjectSearchEntries(db, id);
       db.run('DELETE FROM projects WHERE id = ?', id);
     });
     sse.broadcast('projects_changed', { removed: id });
     return { ok: true };
+  });
+
+  // Cover image endpoints
+  app.get('/api/projects/:id/cover', (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT id FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+    const file = readCoverFile(id);
+    if (!file) return reply.code(404).send({ error: '未设置封面' });
+    return reply
+      .header('Content-Type', file.mime)
+      .header('Cache-Control', 'public, max-age=31536000, immutable')
+      .send(file.buffer);
+  });
+
+  const coverUploadSchema = z.object({
+    dataUrl: z.string().min(1),
+  });
+
+  app.post('/api/projects/:id/cover', { bodyLimit: 10 * 1024 * 1024 }, (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT id FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    const parsed = coverUploadSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: '无效的封面图片数据' });
+
+    try {
+      saveCoverBase64(id, parsed.data.dataUrl);
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+
+    const now = Date.now();
+    db.run('UPDATE projects SET cover_updated_at = ?, updated_at = ? WHERE id = ?', now, now, id);
+    sse.broadcast('project_updated', { projectId: id });
+    return { coverUrl: `/api/projects/${id}/cover?v=${now}` };
+  });
+
+  app.delete('/api/projects/:id/cover', (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT id FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    deleteCoverFile(id);
+    const now = Date.now();
+    db.run('UPDATE projects SET cover_updated_at = NULL, updated_at = ? WHERE id = ?', now, id);
+    sse.broadcast('project_updated', { projectId: id });
+    return { ok: true };
+  });
+
+  const captureSchema = z
+    .object({
+      url: z.string().min(1).max(500).optional(),
+    })
+    .optional();
+
+  app.post('/api/projects/:id/capture', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    const parsed = captureSchema.safeParse(req.body);
+    const requestedUrl = parsed.success ? parsed.data?.url?.trim() : undefined;
+    const targetUrl = requestedUrl || runner.getState(id).url || existing.preview_url;
+    if (!targetUrl) {
+      return reply.code(400).send({ error: '没有可截取的本地预览地址，请先启动项目或填写预览 URL' });
+    }
+
+    const res = await captureUrlScreenshot(id, targetUrl);
+    if (!res.ok) {
+      return reply.code(400).send({ error: res.error ?? '网页截图失败' });
+    }
+
+    const now = Date.now();
+    db.run('UPDATE projects SET cover_updated_at = ?, updated_at = ? WHERE id = ?', now, now, id);
+    sse.broadcast('project_updated', { projectId: id });
+    return { coverUrl: `/api/projects/${id}/cover?v=${now}` };
+  });
+
+  // AI / heuristic project analyzer
+  app.post('/api/projects/:id/analyze', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    const settings = loadSettings(db);
+    const analysis = await analyzeProject(existing.path, settings);
+    const now = Date.now();
+
+    const shouldFillSummary =
+      Boolean(analysis.summary) && (!existing.summary || existing.summary_source === 'auto');
+    const nextSummary = shouldFillSummary ? analysis.summary : existing.summary;
+    const nextSummarySource = shouldFillSummary ? 'auto' : existing.summary_source;
+    const nextRunCommand =
+      !existing.run_command && analysis.runCommand ? analysis.runCommand : existing.run_command;
+
+    db.run(
+      `UPDATE projects
+       SET ai_profile = ?, summary = ?, summary_source = ?, run_command = ?, updated_at = ?
+       WHERE id = ?`,
+      JSON.stringify(analysis),
+      nextSummary,
+      nextSummarySource,
+      nextRunCommand,
+      now,
+      id,
+    );
+
+    const updated = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id)!;
+    const stack = parseJson<string[]>(updated.stack, []);
+    upsertSearchEntry(
+      db,
+      'project',
+      id,
+      id,
+      updated.last_active_at ?? now,
+      `${updated.name} ${updated.summary ?? ''} ${stack.join(' ')} ${analysis.features.join(' ')}`,
+    );
+
+    sse.broadcast('project_updated', { projectId: id });
+    return {
+      analysis,
+      project: buildProjectDTO(db, scheduler, runner, updated, settings.stalledDays, now),
+    };
+  });
+
+  // Project environment / commands / ports / git remote inspection
+  app.get('/api/projects/:id/inspect', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    const envKeys = inspectEnvFiles(existing.path);
+    const detectedCommands = detectProjectCommands(existing.path);
+    const [externalPorts, detectedRepoUrl] = await Promise.all([
+      detectExternalPorts(existing.path),
+      detectGitRemoteUrl(existing.path),
+    ]);
+
+    if (!existing.repo_url && detectedRepoUrl) {
+      const now = Date.now();
+      db.run('UPDATE projects SET repo_url = ?, updated_at = ? WHERE id = ?', detectedRepoUrl, now, id);
+      sse.broadcast('project_updated', { projectId: id });
+    }
+
+    return {
+      envKeys,
+      detectedCommands,
+      externalPorts,
+      detectedRepoUrl,
+    };
+  });
+
+  // Per-project configuration board: auto-discovered setup + user checklist.
+  app.get('/api/projects/:id/config-board', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    const settings = loadSettings(db);
+    const project = buildProjectDTO(db, scheduler, runner, existing, settings.stalledDays);
+    const manual = parseConfigBoardStore(existing.config_board);
+    const externalPorts = await detectExternalPorts(existing.path);
+    return buildConfigBoard({
+      project,
+      envKeys: inspectEnvFiles(existing.path),
+      detectedCommands: detectProjectCommands(existing.path),
+      manual,
+      externalPorts,
+    });
+  });
+
+  const configBoardItemSchema = z.object({
+    id: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
+    label: z.string().trim().min(1).max(120),
+    value: z.string().max(2000).default(''),
+    note: z.string().max(1000).nullable().optional(),
+    done: z.boolean().optional(),
+  });
+  const configBoardPatchSchema = z.object({
+    note: z.string().max(4000).optional(),
+    items: z.array(configBoardItemSchema).max(60).optional(),
+  });
+
+  app.put('/api/projects/:id/config-board', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    const parsed = configBoardPatchSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: '参数无效' });
+
+    const settings = loadSettings(db);
+    const prev = parseConfigBoardStore(existing.config_board);
+    const now = Date.now();
+    const nextItems =
+      parsed.data.items !== undefined
+        ? parsed.data.items.map((item) => {
+            const old = prev.items.find((x) => x.id === item.id);
+            return {
+              id: item.id,
+              label: item.label.trim(),
+              value: item.value.trim(),
+              note: item.note?.trim() || null,
+              done: item.done ?? old?.done ?? false,
+              createdAt: old?.createdAt ?? now,
+              updatedAt: now,
+            };
+          })
+        : prev.items;
+    const nextNote = parsed.data.note !== undefined ? parsed.data.note : prev.note;
+    const nextStore = { note: nextNote, items: nextItems };
+
+    db.run(
+      'UPDATE projects SET config_board = ?, updated_at = ? WHERE id = ?',
+      serializeConfigBoardStore(nextStore),
+      now,
+      id,
+    );
+    sse.broadcast('project_updated', { projectId: id });
+
+    const updated = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id)!;
+    const project = buildProjectDTO(db, scheduler, runner, updated, settings.stalledDays, now);
+    const externalPorts = await detectExternalPorts(updated.path);
+    return buildConfigBoard({
+      project,
+      envKeys: inspectEnvFiles(updated.path),
+      detectedCommands: detectProjectCommands(updated.path),
+      manual: nextStore,
+      externalPorts,
+    });
   });
 
   // Project README
@@ -758,6 +1037,14 @@ export function registerApiRoutes(
   });
 
   // Filesystem directory browser
+  app.post('/api/fs/pick-folders', async (_req, reply) => {
+    try {
+      return await pickNativeFolders();
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+  });
+
   app.get('/api/fs/list', (req, reply) => {
     const q = req.query as { path?: string };
     const roots = db.all<RootRow>('SELECT * FROM roots').map((r) => r.path);

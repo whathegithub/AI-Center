@@ -25,9 +25,14 @@ export function runMigrations(db: SqliteAdapter): void {
       stage          TEXT NOT NULL DEFAULT 'wip',
       icon           TEXT,
       accent         TEXT,
-      run_command    TEXT,
-      preview_url    TEXT,
-      path_state     TEXT NOT NULL DEFAULT 'ok',
+      run_command      TEXT,
+      preview_url      TEXT,
+      cover_updated_at INTEGER,
+      repo_url         TEXT,
+      deploy_url       TEXT,
+      commands         TEXT,
+      ai_profile       TEXT,
+      path_state       TEXT NOT NULL DEFAULT 'ok',
       pinned         INTEGER NOT NULL DEFAULT 0,
       tags           TEXT,
       last_seen_at   INTEGER,
@@ -118,6 +123,12 @@ export function runMigrations(db: SqliteAdapter): void {
   ensureColumn(db, 'projects', 'accent', 'TEXT');
   ensureColumn(db, 'projects', 'run_command', 'TEXT');
   ensureColumn(db, 'projects', 'preview_url', 'TEXT');
+  ensureColumn(db, 'projects', 'cover_updated_at', 'INTEGER');
+  ensureColumn(db, 'projects', 'repo_url', 'TEXT');
+  ensureColumn(db, 'projects', 'deploy_url', 'TEXT');
+  ensureColumn(db, 'projects', 'commands', 'TEXT');
+  ensureColumn(db, 'projects', 'ai_profile', 'TEXT');
+  ensureColumn(db, 'projects', 'config_board', 'TEXT');
 }
 
 export function upsertSearchEntry(
