@@ -10,6 +10,7 @@
     "build:web": "vite build",
     "build": "npm run build:server && npm run build:web",
     "start": "node dist/server/index.js",
+    "mcp": "node dist/server/mcp.js",
     "test": "node --import tsx --test server/**/*.test.ts"
   },
   "dependencies": {

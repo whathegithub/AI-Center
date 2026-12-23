@@ -74,10 +74,9 @@ if (isMain) {
     forceExit.unref();
     try {
       // Close SSE & keep-alive sockets first so Fastify's app.close() doesn't wait forever
+      // app.close() runs the onClose hook which stops runner, scheduler, sse, and db.
       sse.stop();
       app.server.closeAllConnections?.();
-      await runner.stopAll();
-      await scheduler.stop();
       await app.close();
     } finally {
       process.exit(0);

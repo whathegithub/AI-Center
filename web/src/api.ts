@@ -1,4 +1,5 @@
 export type ProjectStage = 'ready' | 'wip' | 'experiment' | 'shelved';
+export type DrawerTab = 'overview' | 'notes' | 'activity' | 'run' | 'details';
 
 export interface ProjectRuntime {
   running: boolean;
@@ -16,8 +17,13 @@ export interface ProjectCommand {
 
 export interface ProjectAnalysis {
   summary: string;
+  purpose?: string;
   features: string[];
   runCommand: string | null;
+  prerequisites?: string[];
+  quickCommands?: ProjectCommand[];
+  gotchas?: string[];
+  nextSteps?: string[];
   source: 'llm' | 'heuristic';
   analyzedAt: number;
 }
@@ -88,6 +94,21 @@ export interface ConfigBoardPayload {
   manual: { note: string; items: ConfigBoardManualItem[] };
 }
 
+export interface ReportedRuntime {
+  running: boolean;
+  url: string | null;
+  command: string | null;
+  reportedAt: number;
+}
+
+export interface McpInfo {
+  mcpEntryPath: string;
+  serverUrl: string;
+  configJson: string;
+  globalRuleSnippet: string;
+  runtimeCurlSnippet: string;
+}
+
 export interface Project {
   id: string;
   path: string;
@@ -119,8 +140,11 @@ export interface Project {
   currentBranch: string | null;
   latestCommit: { hash: string; subject: string; date: number } | null;
   dirtyCount: number;
+  pinnedProgress: string | null;
+  pendingChecklistCount: number;
   degradedWatcher: boolean;
   runtime: ProjectRuntime;
+  reportedRuntime: ReportedRuntime | null;
 }
 
 export interface LedgerEvent {
@@ -187,10 +211,13 @@ export interface AppSettings {
   llmApiUrl: string;
   llmModel: string;
   llmApiKey: string;
+  hasLlmApiKey?: boolean;
+  clearLlmApiKey?: boolean;
 }
 
 export interface SystemStatus {
   driver: string;
+  platform?: string;
   sseClients: number;
   projects: { total: number; active: number; missing: number };
   scheduler: {
@@ -200,6 +227,11 @@ export interface SystemStatus {
     degradedWatchers: Record<string, string>;
     permissionWarnings: Record<string, string>;
   };
+}
+
+export interface UnseenGroup {
+  project: Project;
+  events: LedgerEvent[];
 }
 
 export interface LogLine {
@@ -236,7 +268,22 @@ export const api = {
   deleteProject: (id: string) => req<{ ok: boolean }>(`/api/projects/${id}`, { method: 'DELETE' }),
   markProjectSeen: (id: string) =>
     req<{ ok: boolean; lastSeenAt: number }>(`/api/projects/${id}/seen`, { method: 'POST' }),
+  getUnseenEvents: () => req<{ groups: UnseenGroup[] }>('/api/events/unseen'),
+  markAllSeen: () => req<{ ok: boolean; lastSeenAt: number }>('/api/events/seen-all', { method: 'POST' }),
   getDossier: (id: string) => req<Dossier>(`/api/projects/${id}/dossier`),
+  getContext: (id: string) =>
+    req<{ markdown: string; fileName: string }>(`/api/projects/${id}/context`),
+  syncContext: (id: string, mode: 'file' | 'agents_section') =>
+    req<{ ok: boolean; targetPath: string; fileName: string }>(`/api/projects/${id}/sync-context`, {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+  getMcpInfo: () => req<McpInfo>('/api/mcp/info'),
+  syncMcpProtocol: (id: string) =>
+    req<{ ok: boolean; targetPath: string; fileName: string }>(
+      `/api/projects/${id}/sync-mcp-protocol`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   getReadme: (id: string) =>
     req<{ readme: { file: string; content: string } | null; detectedRunCommand: string | null }>(
       `/api/projects/${id}/readme`,
@@ -328,11 +375,47 @@ export const api = {
 };
 
 export const STAGE_META: Record<ProjectStage, { label: string; pill: string }> = {
-  ready: { label: '可用', pill: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/20' },
+  ready: { label: '拿来即用', pill: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/20' },
   wip: { label: '进行中', pill: 'bg-blue-500/12 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500/20' },
   experiment: { label: '实验中', pill: 'bg-violet-500/12 text-violet-700 dark:text-violet-300 ring-1 ring-violet-500/20' },
   shelved: { label: '已搁置', pill: 'bg-zinc-500/12 text-zinc-600 dark:text-zinc-400 ring-1 ring-zinc-500/20' },
 };
+
+export function isSafeHttpUrl(raw: string | null | undefined): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.setAttribute('readonly', '');
+    el.style.position = 'fixed';
+    el.style.top = '-1000px';
+    el.style.opacity = '0';
+    document.body.appendChild(el);
+    el.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(el);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 export const ACCENT_STYLES: Record<string, { banner: string; iconBg: string; dot: string }> = {
   indigo: {

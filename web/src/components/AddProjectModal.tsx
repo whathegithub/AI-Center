@@ -3,11 +3,13 @@ import { ArrowUp, Check, Folder, FolderOpen, FolderSearch, Plus, X } from 'lucid
 import { api } from '../api';
 
 interface Props {
+  platform?: string;
   onClose: () => void;
   onImported: () => void;
 }
 
-export function AddProjectModal({ onClose, onImported }: Props) {
+export function AddProjectModal({ platform = 'darwin', onClose, onImported }: Props) {
+  const isMac = platform === 'darwin';
   const [tab, setTab] = useState<'paste' | 'browse' | 'scan'>('paste');
   const [pasteText, setPasteText] = useState('');
   const [message, setMessage] = useState<string | null>(null);
@@ -124,10 +126,16 @@ export function AddProjectModal({ onClose, onImported }: Props) {
     .map(([k]) => k);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4">
-      <div className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden"
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-100 dark:border-zinc-800">
-          <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">添加项目到展架</h2>
+          <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-100">添加项目</h2>
           <button
             onClick={onClose}
             className="p-1 rounded-lg text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
@@ -137,15 +145,17 @@ export function AddProjectModal({ onClose, onImported }: Props) {
         </div>
 
         <div className="px-5 pt-4 pb-3 border-b border-zinc-100 dark:border-zinc-800 space-y-3">
-          <button
-            type="button"
-            onClick={handlePickNative}
-            disabled={pickingNative || busy}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-700 dark:hover:bg-white text-white dark:text-zinc-900 px-4 py-2.5 text-sm font-medium shadow-xs transition disabled:opacity-50 cursor-pointer"
-          >
-            <FolderOpen className="w-4 h-4" />
-            {pickingNative ? '请在弹出的系统窗口中选择目录…' : '打开系统窗口选择项目文件夹（支持多选）'}
-          </button>
+          {isMac && (
+            <button
+              type="button"
+              onClick={handlePickNative}
+              disabled={pickingNative || busy}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-700 dark:hover:bg-white text-white dark:text-zinc-900 px-4 py-2.5 text-sm font-medium shadow-xs transition disabled:opacity-50 cursor-pointer"
+            >
+              <FolderOpen className="w-4 h-4" />
+              {pickingNative ? '请在弹出的系统窗口中选择目录…' : '打开系统窗口选择项目文件夹（支持多选）'}
+            </button>
+          )}
 
           <div className="flex items-center gap-1.5">
             {[
@@ -187,7 +197,7 @@ export function AddProjectModal({ onClose, onImported }: Props) {
                 rows={4}
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
-                placeholder={`/Users/j/Downloads/my-app\n~/Desktop/another-tool`}
+                placeholder={`/path/to/your-project\n~/projects/another-tool`}
                 className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3.5 py-2.5 font-mono text-xs text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-zinc-400"
               />
               <div className="flex justify-end">

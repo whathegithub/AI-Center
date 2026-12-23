@@ -84,8 +84,8 @@ export function MarkdownView({ content }: { content: string }) {
       continue;
     }
 
-    // Headings
-    const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    // Headings (1-6)
+    const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
     if (hMatch) {
       const level = hMatch[1].length;
       const cls =
@@ -93,7 +93,9 @@ export function MarkdownView({ content }: { content: string }) {
           ? 'text-lg font-bold text-zinc-900 dark:text-zinc-100 pt-2'
           : level === 2
             ? 'text-base font-semibold text-zinc-900 dark:text-zinc-100 pt-2 border-b border-zinc-100 dark:border-zinc-800 pb-1'
-            : 'text-sm font-semibold text-zinc-800 dark:text-zinc-200 pt-1';
+            : level === 3
+              ? 'text-sm font-semibold text-zinc-800 dark:text-zinc-200 pt-1'
+              : 'text-xs font-semibold text-zinc-700 dark:text-zinc-300 pt-1';
       blocks.push(
         <div key={key++} className={cls}>
           {renderInline(hMatch[2])}
@@ -162,18 +164,22 @@ export function MarkdownView({ content }: { content: string }) {
       continue;
     }
 
-    // Paragraph
+    // Paragraph (always advance at least one line to prevent infinite loops)
     const para: string[] = [];
     while (
       i < lines.length &&
       lines[i].trim() &&
-      !lines[i].trim().startsWith('#') &&
+      !/^#{1,6}\s+/.test(lines[i]) &&
       !lines[i].trim().startsWith('```') &&
       !lines[i].trim().startsWith('>') &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])
     ) {
       para.push(lines[i].trim());
+      i++;
+    }
+    if (para.length === 0) {
+      para.push(line.trim());
       i++;
     }
     blocks.push(

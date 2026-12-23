@@ -80,7 +80,10 @@ function makeProject(projectPath: string, overrides: Partial<ProjectDTO> = {}): 
     currentBranch: null,
     latestCommit: null,
     dirtyCount: 0,
+    pinnedProgress: null,
+    pendingChecklistCount: 0,
     degradedWatcher: false,
+    reportedRuntime: null,
     runtime: {
       running: false,
       pid: null,

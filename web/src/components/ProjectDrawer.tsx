@@ -4,12 +4,13 @@ import {
   BookOpen,
   Camera,
   Check,
+  ClipboardCopy,
   Clock,
   Code2,
   Copy,
-  Edit3,
   ExternalLink,
   FolderOpen,
+  GitBranch,
   Github,
   Globe,
   Image as ImageIcon,
@@ -17,7 +18,6 @@ import {
   LayoutDashboard,
   Loader2,
   NotebookPen,
-  Pin,
   Play,
   Plus,
   Radio,
@@ -32,23 +32,28 @@ import {
 import {
   ACCENT_STYLES,
   api,
+  copyTextToClipboard,
   EVENT_TYPE_LABEL,
   formatDateTime,
-  formatRelativeTime,
   ICON_CHOICES,
+  isSafeHttpUrl,
   STAGE_META,
+  type ConfigBoardPayload,
   type Dossier,
+  type DrawerTab,
   type LogLine,
-  type Note,
   type ProjectInspect,
   type ProjectStage,
 } from '../api';
 import { ConfigBoard } from './ConfigBoard';
 import { MarkdownView } from './MarkdownView';
+import { OverviewTab } from './OverviewTab';
+import { UnifiedNotesTab } from './UnifiedNotesTab';
 
 interface Props {
   projectId: string;
-  initialTab: 'board' | 'readme' | 'run' | 'notes' | 'activity';
+  initialTab: DrawerTab;
+  platform?: string;
   refreshTick: number;
   logTick: number;
   onClose: () => void;
@@ -56,102 +61,119 @@ interface Props {
   onRemoved: (id: string) => void;
 }
 
-const NOTE_KIND_LABEL: Record<Note['kind'], string> = {
-  progress: '进展',
-  decision: '决策',
-  milestone: '里程碑',
-  abandon: '搁置原因',
-};
-
 export function ProjectDrawer({
   projectId,
   initialTab,
+  platform = 'darwin',
   refreshTick,
   logTick,
   onClose,
   onChanged,
   onRemoved,
 }: Props) {
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [tab, setTab] = useState<'board' | 'readme' | 'run' | 'notes' | 'activity'>(initialTab);
+  const isMac = platform === 'darwin';
+
+  const [tab, setTab] = useState<DrawerTab>(initialTab);
+  const [detailsView, setDetailsView] = useState<'readme' | 'board'>('readme');
   const [dossier, setDossier] = useState<Dossier | null>(null);
+  const [board, setBoard] = useState<ConfigBoardPayload | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const [readme, setReadme] = useState<{ file: string; content: string } | null>(null);
+  const [readmeLoadedFor, setReadmeLoadedFor] = useState<string | null>(null);
+  const [inspectData, setInspectData] = useState<ProjectInspect | null>(null);
+  const [inspecting, setInspecting] = useState(false);
   const [logs, setLogs] = useState<LogLine[]>([]);
+
   const [copiedPath, setCopiedPath] = useState(false);
-
-  // Appearance picker
+  const [copiedHeaderCtx, setCopiedHeaderCtx] = useState(false);
   const [pickingVisual, setPickingVisual] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
 
-  // Summary edit
-  const [editingSummary, setEditingSummary] = useState(false);
-  const [summaryDraft, setSummaryDraft] = useState('');
-
-  // Run config
+  // Dirty-protected run config & links drafts
   const [cmdDraft, setCmdDraft] = useState('');
   const [urlDraft, setUrlDraft] = useState('');
+  const runConfigDirtyRef = useRef(false);
   const [cmdSaved, setCmdSaved] = useState(false);
   const [busyRun, setBusyRun] = useState(false);
 
-  // Notes
-  const [noteKind, setNoteKind] = useState<Note['kind']>('progress');
-  const [noteContent, setNoteContent] = useState('');
-  const [notePin, setNotePin] = useState(true);
-
-  // Path repoint
-  const [repointing, setRepointing] = useState(false);
-  const [pathDraft, setPathDraft] = useState('');
-
-  // Cover controls
-  const [busyCover, setBusyCover] = useState(false);
-  const [coverError, setCoverError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // AI Analysis
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analyzeError, setAnalyzeError] = useState<string | null>(null);
-  const [appliedAiCmd, setAppliedAiCmd] = useState(false);
-
-  // Inspect (external ports, detected commands, .env keys, detected repo)
-  const [inspectData, setInspectData] = useState<ProjectInspect | null>(null);
-  const [inspecting, setInspecting] = useState(false);
+  const [repoUrlDraft, setRepoUrlDraft] = useState('');
+  const [deployUrlDraft, setDeployUrlDraft] = useState('');
+  const linksDirtyRef = useRef(false);
+  const [linksSaved, setLinksSaved] = useState(false);
 
   // Custom quick commands
   const [addingCmd, setAddingCmd] = useState(false);
   const [newCmdLabel, setNewCmdLabel] = useState('');
   const [newCmdValue, setNewCmdValue] = useState('');
 
-  // Repo & Deploy links
-  const [repoUrlDraft, setRepoUrlDraft] = useState('');
-  const [deployUrlDraft, setDeployUrlDraft] = useState('');
-  const [linksSaved, setLinksSaved] = useState(false);
-  const linksInitializedRef = useRef<string | null>(null);
+  // Cover controls
+  const [busyCover, setBusyCover] = useState(false);
+  const [coverError, setCoverError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Path repoint
+  const [repointing, setRepointing] = useState(false);
+  const [pathDraft, setPathDraft] = useState('');
 
   const logEndRef = useRef<HTMLDivElement>(null);
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab, projectId]);
 
+  useEffect(() => {
+    setActionError(null);
+    setCoverError(null);
+    setConfirmingDelete(false);
+    setRepointing(false);
+    setBoard(null);
+    setInspectData(null);
+    setReadme(null);
+    setReadmeLoadedFor(null);
+    runConfigDirtyRef.current = false;
+    linksDirtyRef.current = false;
+  }, [projectId]);
+
+  const showError = (msg: string) => {
+    setActionError(msg);
+    setTimeout(() => {
+      setActionError((prev) => (prev === msg ? null : prev));
+    }, 5000);
+  };
+
   const loadDossier = async () => {
+    const seq = ++reqSeqRef.current;
     try {
       setLoadError(null);
       const data = await api.getDossier(projectId);
+      if (reqSeqRef.current !== seq) return;
       setDossier(data);
-      setCmdDraft(data.project.runCommand ?? data.project.detectedRunCommand ?? '');
-      setUrlDraft(data.project.previewUrl ?? '');
-      if (linksInitializedRef.current !== projectId) {
+      if (!runConfigDirtyRef.current) {
+        setCmdDraft(data.project.runCommand ?? data.project.detectedRunCommand ?? '');
+        setUrlDraft(data.project.previewUrl ?? '');
+      }
+      if (!linksDirtyRef.current) {
         setRepoUrlDraft(data.project.repoUrl ?? '');
         setDeployUrlDraft(data.project.deployUrl ?? '');
-        linksInitializedRef.current = projectId;
-      } else {
-        setRepoUrlDraft((prev) => prev || data.project.repoUrl || '');
       }
       if (data.project.unreadCount > 0) {
-        void api.markProjectSeen(projectId);
+        void api.markProjectSeen(projectId).catch(() => {});
       }
     } catch (err) {
+      if (reqSeqRef.current !== seq) return;
       setLoadError((err as Error).message);
+    }
+  };
+
+  const loadBoard = async () => {
+    try {
+      const data = await api.getConfigBoard(projectId);
+      setBoard(data);
+    } catch {
+      // non-fatal for overview alerts
     }
   };
 
@@ -160,7 +182,7 @@ export function ProjectDrawer({
     try {
       const data = await api.inspectProject(projectId);
       setInspectData(data);
-      if (data.detectedRepoUrl) {
+      if (!linksDirtyRef.current && data.detectedRepoUrl) {
         setRepoUrlDraft((prev) => prev || data.detectedRepoUrl || '');
       }
     } catch {
@@ -174,8 +196,9 @@ export function ProjectDrawer({
     try {
       const res = await api.getReadme(projectId);
       setReadme(res.readme);
+      setReadmeLoadedFor(projectId);
     } catch {
-      // ignore
+      setReadmeLoadedFor(projectId);
     }
   };
 
@@ -188,22 +211,36 @@ export function ProjectDrawer({
     }
   };
 
-  useEffect(() => {
-    linksInitializedRef.current = null;
-    setInspectData(null);
-    setCoverError(null);
-    setAnalyzeError(null);
-  }, [projectId]);
+  const refreshAll = async () => {
+    await Promise.all([
+      loadDossier(),
+      loadBoard(),
+      ...(tab === 'run' ? [loadInspect(), loadLogs()] : []),
+    ]);
+    onChanged();
+  };
 
+  // Load dossier + config board (for alerts & unified notes/checklist)
   useEffect(() => {
     void loadDossier();
-    void loadReadme();
-    void loadInspect();
+    void loadBoard();
   }, [projectId, refreshTick]);
 
+  // Lazy-load heavy endpoints only for active tab
   useEffect(() => {
-    void loadLogs();
-  }, [projectId, logTick]);
+    if (tab === 'run') {
+      void loadInspect();
+      void loadLogs();
+    } else if (tab === 'details' && detailsView === 'readme' && readmeLoadedFor !== projectId) {
+      void loadReadme();
+    }
+  }, [tab, detailsView, projectId]);
+
+  useEffect(() => {
+    if (tab === 'run') {
+      void loadLogs();
+    }
+  }, [projectId, logTick, tab]);
 
   useEffect(() => {
     if (tab === 'run') {
@@ -219,7 +256,7 @@ export function ProjectDrawer({
       >
         <div
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-2xl bg-white dark:bg-zinc-900 h-full p-8 text-sm text-zinc-500 flex flex-col gap-3"
+          className="w-full max-w-3xl bg-white dark:bg-zinc-900 h-full p-8 text-sm text-zinc-500 flex flex-col gap-3"
         >
           {loadError ? (
             <>
@@ -232,43 +269,79 @@ export function ProjectDrawer({
               </button>
             </>
           ) : (
-            <div>加载中…</div>
+            <div>加载项目记忆中…</div>
           )}
         </div>
       </div>
     );
   }
 
-  const { project, pinnedProgress, workSessions, notes } = dossier;
+  const { project, workSessions, notes } = dossier;
   const accent = ACCENT_STYLES[project.accent] ?? ACCENT_STYLES.indigo;
   const liveUrl = project.runtime.url || project.previewUrl;
+  const safeLiveUrl = isSafeHttpUrl(liveUrl) ? liveUrl : null;
+  const safeRepoUrl = isSafeHttpUrl(project.repoUrl) ? project.repoUrl : null;
+  const safeDeployUrl = isSafeHttpUrl(project.deployUrl) ? project.deployUrl : null;
+  const pendingTodoCount = board?.manual.items.filter((i) => !i.done).length ?? 0;
+  const totalNotesBadge = notes.length + (board?.manual.items.length ?? 0);
 
   const updateProject = async (patch: Record<string, unknown>) => {
-    await api.patchProject(project.id, patch);
-    await loadDossier();
-    onChanged();
+    try {
+      await api.patchProject(project.id, patch);
+      await loadDossier();
+      onChanged();
+    } catch (err) {
+      showError((err as Error).message);
+    }
   };
 
-  const handleCopyPath = () => {
-    void navigator.clipboard.writeText(project.path);
-    setCopiedPath(true);
-    setTimeout(() => setCopiedPath(false), 1500);
+  const handleOpenExternal = async (target: 'finder' | 'terminal' | 'cursor') => {
+    try {
+      await api.openProject(project.id, target);
+    } catch (err) {
+      showError((err as Error).message);
+    }
   };
 
-  const handleRun = async () => {
+  const handleCopyPath = async () => {
+    const ok = await copyTextToClipboard(project.path);
+    if (ok) {
+      setCopiedPath(true);
+      setTimeout(() => setCopiedPath(false), 1500);
+    }
+  };
+
+  const handleCopyHeaderContext = async () => {
+    try {
+      const { markdown } = await api.getContext(project.id);
+      const ok = await copyTextToClipboard(markdown);
+      if (ok) {
+        setCopiedHeaderCtx(true);
+        setTimeout(() => setCopiedHeaderCtx(false), 1800);
+      } else {
+        showError('复制到剪贴板失败');
+      }
+    } catch (err) {
+      showError((err as Error).message);
+    }
+  };
+
+  const handleRun = async (overrideCmd?: string) => {
     setBusyRun(true);
     try {
-      const cmd = cmdDraft.trim() || project.runCommand || project.detectedRunCommand || undefined;
-      if (cmd && cmd !== project.runCommand) {
-        await api.patchProject(project.id, { runCommand: cmd });
-      }
+      const cmd =
+        overrideCmd ||
+        cmdDraft.trim() ||
+        project.runCommand ||
+        project.detectedRunCommand ||
+        undefined;
       await api.runProject(project.id, cmd);
       setTab('run');
       await loadDossier();
       await loadLogs();
       onChanged();
     } catch (err) {
-      alert((err as Error).message);
+      showError((err as Error).message);
     } finally {
       setBusyRun(false);
     }
@@ -281,6 +354,8 @@ export function ProjectDrawer({
       await loadDossier();
       await loadLogs();
       onChanged();
+    } catch (err) {
+      showError((err as Error).message);
     } finally {
       setBusyRun(false);
     }
@@ -288,36 +363,51 @@ export function ProjectDrawer({
 
   const handleSaveRunConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateProject({
-      runCommand: cmdDraft.trim() || null,
-      previewUrl: urlDraft.trim() || null,
-    });
-    setCmdSaved(true);
-    setTimeout(() => setCmdSaved(false), 1500);
-  };
-
-  const handleAddNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!noteContent.trim()) return;
-    await api.addNote(project.id, {
-      kind: noteKind,
-      content: noteContent.trim(),
-      pinned: noteKind === 'progress' && notePin,
-    });
-    setNoteContent('');
-    await loadDossier();
-    onChanged();
-  };
-
-  const handleDelete = async () => {
-    if (!confirmingDelete) {
-      setConfirmingDelete(true);
-      setTimeout(() => setConfirmingDelete(false), 3500);
-      return;
+    try {
+      await api.patchProject(project.id, {
+        runCommand: cmdDraft.trim() || null,
+        previewUrl: urlDraft.trim() || null,
+      });
+      runConfigDirtyRef.current = false;
+      await loadDossier();
+      onChanged();
+      setCmdSaved(true);
+      setTimeout(() => setCmdSaved(false), 1500);
+    } catch (err) {
+      showError((err as Error).message);
     }
-    await api.deleteProject(project.id);
-    onRemoved(project.id);
-    onClose();
+  };
+
+  const handleSaveLinks = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.patchProject(project.id, {
+        repoUrl: repoUrlDraft.trim() || null,
+        deployUrl: deployUrlDraft.trim() || null,
+      });
+      linksDirtyRef.current = false;
+      await loadDossier();
+      onChanged();
+      setLinksSaved(true);
+      setTimeout(() => setLinksSaved(false), 1500);
+    } catch (err) {
+      showError((err as Error).message);
+    }
+  };
+
+  const handleAddCustomCommand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const label = newCmdLabel.trim();
+    const command = newCmdValue.trim();
+    if (!label || !command) return;
+    await updateProject({ commands: [...(project.commands ?? []), { label, command }] });
+    setNewCmdLabel('');
+    setNewCmdValue('');
+    setAddingCmd(false);
+  };
+
+  const handleRemoveCustomCommand = async (index: number) => {
+    await updateProject({ commands: (project.commands ?? []).filter((_, i) => i !== index) });
   };
 
   const uploadCoverFile = async (file: File) => {
@@ -349,15 +439,8 @@ export function ProjectDrawer({
     }
   };
 
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (file) {
-      void uploadCoverFile(file);
-    }
-  };
-
   const handlePasteCover = (e: React.ClipboardEvent) => {
+    if (tab !== 'run') return;
     const items = e.clipboardData?.items;
     if (!items) return;
     for (const item of Array.from(items)) {
@@ -372,103 +455,27 @@ export function ProjectDrawer({
     }
   };
 
-  const handleCaptureCover = async () => {
-    if (!liveUrl) return;
-    setCoverError(null);
-    setBusyCover(true);
+  const handleDelete = async () => {
+    if (!confirmingDelete) {
+      setConfirmingDelete(true);
+      setTimeout(() => setConfirmingDelete(false), 3500);
+      return;
+    }
     try {
-      await api.captureCover(project.id, liveUrl);
-      await loadDossier();
-      onChanged();
+      await api.deleteProject(project.id);
+      onRemoved(project.id);
+      onClose();
     } catch (err) {
-      setCoverError((err as Error).message);
-    } finally {
-      setBusyCover(false);
+      showError((err as Error).message);
     }
   };
 
-  const handleDeleteCover = async () => {
-    setCoverError(null);
-    setBusyCover(true);
-    try {
-      await api.deleteCover(project.id);
-      await loadDossier();
-      onChanged();
-    } catch (err) {
-      setCoverError((err as Error).message);
-    } finally {
-      setBusyCover(false);
-    }
-  };
-
-  const handleAnalyze = async () => {
-    setAnalyzeError(null);
-    setAnalyzing(true);
-    try {
-      await api.analyzeProject(project.id);
-      await loadDossier();
-      onChanged();
-    } catch (err) {
-      setAnalyzeError((err as Error).message);
-    } finally {
-      setAnalyzing(false);
-    }
-  };
-
-  const handleApplyAiCommand = async (cmd: string) => {
-    setCmdDraft(cmd);
-    await updateProject({ runCommand: cmd });
-    setAppliedAiCmd(true);
-    setTimeout(() => setAppliedAiCmd(false), 1800);
-  };
-
-  const handleRunQuickCommand = async (command: string) => {
-    setBusyRun(true);
-    try {
-      await api.runProject(project.id, command);
-      setTab('run');
-      await loadDossier();
-      await loadLogs();
-      onChanged();
-    } catch (err) {
-      alert((err as Error).message);
-    } finally {
-      setBusyRun(false);
-    }
-  };
-
-  const handleAddCustomCommand = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const label = newCmdLabel.trim();
-    const command = newCmdValue.trim();
-    if (!label || !command) return;
-    const next = [...(project.commands ?? []), { label, command }];
-    await updateProject({ commands: next });
-    setNewCmdLabel('');
-    setNewCmdValue('');
-    setAddingCmd(false);
-  };
-
-  const handleRemoveCustomCommand = async (index: number) => {
-    const next = (project.commands ?? []).filter((_, i) => i !== index);
-    await updateProject({ commands: next });
-  };
-
-  const handleSaveLinks = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await updateProject({
-      repoUrl: repoUrlDraft.trim() || null,
-      deployUrl: deployUrlDraft.trim() || null,
-    });
-    setLinksSaved(true);
-    setTimeout(() => setLinksSaved(false), 1500);
-  };
-
-  // Deduplicate detected commands against custom commands
   const customCommandSet = new Set((project.commands ?? []).map((c) => c.command.trim()));
   const detectedQuickCommands = (inspectData?.detectedCommands ?? []).filter(
     (c) => !customCommandSet.has(c.command.trim()),
   );
+
+  const drawerWidth = tab === 'details' && detailsView === 'board' ? 'max-w-4xl' : 'max-w-3xl';
 
   return (
     <div
@@ -478,9 +485,7 @@ export function ProjectDrawer({
       <div
         onClick={(e) => e.stopPropagation()}
         onPaste={handlePasteCover}
-        className={`w-full ${
-          tab === 'board' ? 'max-w-5xl' : 'max-w-2xl'
-        } bg-white dark:bg-zinc-900 h-full shadow-2xl border-l border-zinc-200 dark:border-zinc-800 flex flex-col overflow-hidden transition-[max-width] duration-200`}
+        className={`w-full ${drawerWidth} bg-white dark:bg-zinc-900 h-full shadow-2xl border-l border-zinc-200 dark:border-zinc-800 flex flex-col overflow-hidden transition-[max-width] duration-200`}
       >
         {/* Header */}
         <div className={`bg-gradient-to-br ${accent.banner} px-6 pt-5 pb-4 border-b border-zinc-200/70 dark:border-zinc-800`}>
@@ -489,16 +494,29 @@ export function ProjectDrawer({
               <button
                 onClick={() => setPickingVisual((v) => !v)}
                 title="点击更换图标与配色"
-                className={`w-12 h-12 rounded-2xl flex items-center justify-center text-2xl shrink-0 ring-1 ring-black/5 dark:ring-white/10 hover:scale-105 transition cursor-pointer ${accent.iconBg}`}
+                className={`w-11 h-11 rounded-2xl flex items-center justify-center text-2xl shrink-0 ring-1 ring-black/5 dark:ring-white/10 hover:scale-105 transition cursor-pointer ${accent.iconBg}`}
               >
                 {project.icon}
               </button>
               <div className="min-w-0">
-                <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 truncate">
-                  {project.name}
-                </h2>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 truncate">
+                    {project.name}
+                  </h2>
+                  {project.currentBranch && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-black/5 dark:bg-white/10 px-1.5 py-0.5 font-mono text-[10.5px] text-zinc-600 dark:text-zinc-300">
+                      <GitBranch className="w-3 h-3" />
+                      {project.currentBranch}
+                    </span>
+                  )}
+                  {project.dirtyCount > 0 && (
+                    <span className="rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[10.5px]">
+                      {project.dirtyCount} 未提交
+                    </span>
+                  )}
+                </div>
                 <button
-                  onClick={handleCopyPath}
+                  onClick={() => void handleCopyPath()}
                   title="点击复制路径"
                   className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 max-w-full cursor-pointer"
                 >
@@ -516,14 +534,13 @@ export function ProjectDrawer({
             </button>
           </div>
 
-          {/* Icon & Accent Picker */}
           {pickingVisual && (
             <div className="mt-3 rounded-xl bg-white/90 dark:bg-zinc-900/90 border border-zinc-200 dark:border-zinc-700 p-3 space-y-2.5">
               <div className="flex items-center gap-1.5 flex-wrap">
                 {ICON_CHOICES.map((ic) => (
                   <button
                     key={ic}
-                    onClick={() => updateProject({ icon: ic })}
+                    onClick={() => void updateProject({ icon: ic })}
                     className={`w-8 h-8 rounded-lg text-lg flex items-center justify-center hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer ${
                       project.icon === ic ? 'ring-2 ring-zinc-900 dark:ring-zinc-100' : ''
                     }`}
@@ -536,9 +553,11 @@ export function ProjectDrawer({
                 {Object.entries(ACCENT_STYLES).map(([key, st]) => (
                   <button
                     key={key}
-                    onClick={() => updateProject({ accent: key })}
+                    onClick={() => void updateProject({ accent: key })}
                     className={`w-5 h-5 rounded-full ${st.dot} cursor-pointer ${
-                      project.accent === key ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-zinc-100 dark:ring-offset-zinc-900' : ''
+                      project.accent === key
+                        ? 'ring-2 ring-offset-2 ring-zinc-900 dark:ring-zinc-100 dark:ring-offset-zinc-900'
+                        : ''
                     }`}
                   />
                 ))}
@@ -546,13 +565,13 @@ export function ProjectDrawer({
             </div>
           )}
 
-          {/* Stage switcher + Action buttons */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          {/* Stage switcher + AI Context Loop & Actions */}
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1">
               {(Object.keys(STAGE_META) as ProjectStage[]).map((st) => (
                 <button
                   key={st}
-                  onClick={() => updateProject({ stage: st })}
+                  onClick={() => void updateProject({ stage: st })}
                   className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
                     project.stage === st
                       ? STAGE_META[st].pill
@@ -564,24 +583,33 @@ export function ProjectDrawer({
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => void handleCopyHeaderContext()}
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                {copiedHeaderCtx ? <Check className="w-3.5 h-3.5" /> : <ClipboardCopy className="w-3.5 h-3.5" />}
+                {copiedHeaderCtx ? '已复制上下文' : '复制 AI 上下文'}
+              </button>
+
               {project.runtime.running ? (
                 <>
-                  {liveUrl && (
+                  {safeLiveUrl && (
                     <a
-                      href={liveUrl}
+                      href={safeLiveUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-medium text-white"
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-2.5 py-1.5 text-xs font-medium text-white"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       打开网页
                     </a>
                   )}
                   <button
-                    onClick={handleStop}
+                    onClick={() => void handleStop()}
                     disabled={busyRun}
-                    className="inline-flex items-center gap-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-600 dark:text-red-400 px-3 py-1.5 text-xs font-medium cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-600 dark:text-red-400 px-2.5 py-1.5 text-xs font-medium cursor-pointer"
                   >
                     <Square className="w-3 h-3 fill-current" />
                     停止
@@ -589,77 +617,93 @@ export function ProjectDrawer({
                 </>
               ) : (
                 <button
-                  onClick={handleRun}
+                  onClick={() => void handleRun()}
                   disabled={busyRun || project.pathState === 'missing'}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 cursor-pointer"
                 >
                   <Play className="w-3 h-3 fill-current" />
                   启动
                 </button>
               )}
 
-              {project.repoUrl && (
+              {safeRepoUrl && (
                 <a
-                  href={project.repoUrl}
+                  href={safeRepoUrl}
                   target="_blank"
                   rel="noreferrer"
-                  title="打开 GitHub 仓库"
-                  className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 transition"
+                  title="打开仓库"
+                  className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
                 >
                   <Github className="w-3.5 h-3.5" />
                 </a>
               )}
-              {project.deployUrl && (
+              {safeDeployUrl && (
                 <a
-                  href={project.deployUrl}
+                  href={safeDeployUrl}
                   target="_blank"
                   rel="noreferrer"
                   title="打开线上地址"
-                  className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 transition"
+                  className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300"
                 >
                   <Globe className="w-3.5 h-3.5" />
                 </a>
               )}
-              <button
-                onClick={() => api.openProject(project.id, 'finder')}
-                title="在 Finder 打开"
-                className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-white cursor-pointer"
-              >
-                <FolderOpen className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => api.openProject(project.id, 'terminal')}
-                title="在终端打开"
-                className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-white cursor-pointer"
-              >
-                <Terminal className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => api.openProject(project.id, 'cursor')}
-                title="在 Cursor 打开"
-                className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-white cursor-pointer"
-              >
-                <Code2 className="w-3.5 h-3.5" />
-              </button>
+              {isMac && (
+                <>
+                  <button
+                    onClick={() => void handleOpenExternal('finder')}
+                    title="在 Finder 打开"
+                    className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => void handleOpenExternal('terminal')}
+                    title="在终端打开"
+                    className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer"
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => void handleOpenExternal('cursor')}
+                    title="在 Cursor 打开"
+                    className="p-1.5 rounded-lg border border-zinc-200/80 dark:border-zinc-700 bg-white/80 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 cursor-pointer"
+                  >
+                    <Code2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
             </div>
           </div>
+
+          {actionError && (
+            <div className="mt-2.5 rounded-lg bg-red-500/12 border border-red-500/30 px-3 py-1.5 text-xs text-red-700 dark:text-red-300">
+              {actionError}
+            </div>
+          )}
         </div>
 
-        {/* Drawer Tabs */}
-        <div className="px-6 flex items-center gap-1 border-b border-zinc-100 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/30">
-          {[
-            { id: 'board', label: '配置看板', icon: LayoutDashboard },
-            { id: 'readme', label: '说明书', icon: BookOpen },
-            { id: 'run', label: project.runtime.running ? '运行中 ●' : '运行与日志', icon: Terminal },
-            { id: 'notes', label: `手记 (${notes.length})`, icon: NotebookPen },
-            { id: 'activity', label: '最近改动', icon: Clock },
-          ].map((t) => {
+        {/* Drawer Tabs (Memory-first hierarchy) */}
+        <div className="px-6 flex items-center gap-1 border-b border-zinc-100 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-950/30 overflow-x-auto">
+          {(
+            [
+              { id: 'overview', label: '概览 · Runbook', icon: Sparkles },
+              {
+                id: 'notes',
+                label: pendingTodoCount > 0 ? `笔记与待办 (${totalNotesBadge} · ${pendingTodoCount}待)` : `笔记与待办 (${totalNotesBadge})`,
+                icon: NotebookPen,
+              },
+              { id: 'activity', label: '动态', icon: Clock },
+              { id: 'run', label: project.runtime.running ? '运行中 ●' : '运行', icon: Terminal },
+              { id: 'details', label: '文档与环境', icon: BookOpen },
+            ] as const
+          ).map((t) => {
             const Icon = t.icon;
             return (
               <button
                 key={t.id}
-                onClick={() => setTab(t.id as typeof tab)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium border-b-2 transition cursor-pointer ${
+                onClick={() => setTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium border-b-2 transition whitespace-nowrap cursor-pointer ${
                   tab === t.id
                     ? 'border-zinc-900 dark:border-zinc-100 text-zinc-900 dark:text-zinc-100'
                     : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -674,641 +718,35 @@ export function ProjectDrawer({
 
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {tab === 'board' && (
-            <ConfigBoard
-              projectId={project.id}
-              refreshTick={refreshTick}
-              onChanged={onChanged}
-              onOpenRun={() => setTab('run')}
-              onOpenReadme={() => setTab('readme')}
+          {tab === 'overview' && (
+            <OverviewTab
+              dossier={dossier}
+              board={board}
+              onRefreshAll={refreshAll}
+              onSwitchTab={(t) => {
+                setTab(t);
+                if (t === 'details') setDetailsView('board');
+              }}
+              onRunCommand={(cmd) => handleRun(cmd)}
+              onApplyRunCommand={async (cmd) => {
+                await updateProject({ runCommand: cmd });
+              }}
+              onError={showError}
             />
           )}
 
-          {tab === 'readme' && (
-            <>
-              {/* Cover Image Controls */}
-              <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 overflow-hidden">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleFileInputChange}
-                  className="hidden"
-                />
-                {project.coverUrl && (
-                  <div className="relative h-40 w-full bg-zinc-100 dark:bg-zinc-800 border-b border-zinc-200/70 dark:border-zinc-800">
-                    <img
-                      src={project.coverUrl}
-                      alt={`${project.name} 封面`}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                )}
-                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{project.coverUrl ? '作品封面' : '添加封面（支持直接 ⌘V 粘贴截图）'}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <button
-                      type="button"
-                      disabled={busyCover}
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition cursor-pointer"
-                    >
-                      {busyCover ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-                      上传图片
-                    </button>
-                    {liveUrl && (
-                      <button
-                        type="button"
-                        disabled={busyCover}
-                        onClick={handleCaptureCover}
-                        title={`截取 ${liveUrl}`}
-                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition cursor-pointer"
-                      >
-                        {busyCover ? <Loader2 className="w-3 h-3 animate-spin" /> : <Camera className="w-3 h-3" />}
-                        截取网页封面
-                      </button>
-                    )}
-                    {project.coverUrl && (
-                      <button
-                        type="button"
-                        disabled={busyCover}
-                        onClick={handleDeleteCover}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-500/10 disabled:opacity-50 transition cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        移除封面
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {coverError && (
-                  <div className="px-3.5 pb-2.5 text-xs text-red-600 dark:text-red-400">{coverError}</div>
-                )}
-              </div>
-
-              {/* Editable 1-line summary */}
-              <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 p-3.5">
-                {editingSummary ? (
-                  <div className="flex gap-2">
-                    <input
-                      value={summaryDraft}
-                      onChange={(e) => setSummaryDraft(e.target.value)}
-                      placeholder="一句话说明这个作品是做什么的…"
-                      className="flex-1 rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 text-sm"
-                    />
-                    <button
-                      onClick={async () => {
-                        await updateProject({ summary: summaryDraft.trim() || null });
-                        setEditingSummary(false);
-                      }}
-                      className="rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3 py-1 text-xs cursor-pointer"
-                    >
-                      保存
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-sm text-zinc-700 dark:text-zinc-300">
-                      {project.summary || <span className="text-zinc-400">暂无一句话说明</span>}
-                    </p>
-                    <button
-                      onClick={() => {
-                        setSummaryDraft(project.summary ?? '');
-                        setEditingSummary(true);
-                      }}
-                      className="text-xs text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      编辑
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* AI Project Analysis */}
-              <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-violet-500" />
-                    <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
-                      项目解读
-                    </span>
-                    {project.aiProfile && (
-                      <>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                            project.aiProfile.source === 'llm'
-                              ? 'bg-violet-500/12 text-violet-700 dark:text-violet-300 ring-1 ring-violet-500/25'
-                              : 'bg-sky-500/12 text-sky-700 dark:text-sky-300 ring-1 ring-sky-500/25'
-                          }`}
-                        >
-                          {project.aiProfile.source === 'llm' ? 'AI 解读' : '本地自动分析'}
-                        </span>
-                        <span className="text-[11px] text-zinc-400">
-                          {formatRelativeTime(project.aiProfile.analyzedAt)}
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={analyzing || project.pathState === 'missing'}
-                    onClick={handleAnalyze}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 dark:bg-zinc-100 hover:bg-zinc-700 dark:hover:bg-white text-white dark:text-zinc-900 px-3 py-1.5 text-xs font-medium transition disabled:opacity-40 cursor-pointer"
-                  >
-                    {analyzing ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        解读中…
-                      </>
-                    ) : (
-                      <>
-                        <Sparkles className="w-3.5 h-3.5" />
-                        {project.aiProfile ? '重新解读' : 'AI 解读项目'}
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {analyzeError && (
-                  <div className="text-xs text-red-600 dark:text-red-400">{analyzeError}</div>
-                )}
-
-                {project.aiProfile ? (
-                  <div className="space-y-2.5">
-                    <p className="text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed">
-                      {project.aiProfile.summary}
-                    </p>
-                    {project.aiProfile.features.length > 0 && (
-                      <ul className="space-y-1 text-xs text-zinc-600 dark:text-zinc-400 list-disc pl-4">
-                        {project.aiProfile.features.map((feat, idx) => (
-                          <li key={idx} className="leading-relaxed">
-                            {feat}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {project.aiProfile.runCommand && (
-                      <div className="flex items-center justify-between gap-2 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200/80 dark:border-zinc-800 px-3 py-2">
-                        <div className="min-w-0 flex items-center gap-2">
-                          <span className="text-[11px] text-zinc-500 shrink-0">推荐启动命令</span>
-                          <code className="font-mono text-xs text-zinc-800 dark:text-zinc-200 truncate">
-                            {project.aiProfile.runCommand}
-                          </code>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleApplyAiCommand(project.aiProfile!.runCommand!)}
-                          className="shrink-0 inline-flex items-center gap-1 rounded-md border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                        >
-                          {appliedAiCmd ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-500" />
-                              已应用
-                            </>
-                          ) : (
-                            '一键应用'
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-xs text-zinc-400">
-                    点击「AI 解读项目」，自动提炼项目简介、核心特性与推荐启动方式。
-                  </p>
-                )}
-              </div>
-
-              {/* GitHub & Deploy Links */}
-              <form
-                onSubmit={handleSaveLinks}
-                className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 p-3.5 space-y-2.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                    项目链接
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {linksSaved && <span className="text-xs text-emerald-600">已保存</span>}
-                    <button
-                      type="submit"
-                      className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                    >
-                      保存链接
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <label className="block space-y-1">
-                    <span className="flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      <Github className="w-3 h-3" />
-                      GitHub 仓库地址
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        value={repoUrlDraft}
-                        onChange={(e) => setRepoUrlDraft(e.target.value)}
-                        placeholder="https://github.com/user/repo"
-                        className="flex-1 min-w-0 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 font-mono text-xs"
-                      />
-                      {repoUrlDraft.trim() && (
-                        <a
-                          href={repoUrlDraft.trim()}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="打开仓库"
-                          className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-                      <Globe className="w-3 h-3" />
-                      线上地址
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        value={deployUrlDraft}
-                        onChange={(e) => setDeployUrlDraft(e.target.value)}
-                        placeholder="https://your-app.vercel.app"
-                        className="flex-1 min-w-0 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 font-mono text-xs"
-                      />
-                      {deployUrlDraft.trim() && (
-                        <a
-                          href={deployUrlDraft.trim()}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="打开线上地址"
-                          className="p-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  </label>
-                </div>
-              </form>
-
-              {pinnedProgress && (
-                <div className="rounded-xl border border-blue-200 dark:border-blue-500/30 bg-blue-50/70 dark:bg-blue-500/10 px-4 py-3">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-blue-300">
-                    <Pin className="w-3.5 h-3.5" />
-                    当前进展 · {formatRelativeTime(pinnedProgress.createdAt)}
-                  </div>
-                  <p className="text-sm text-zinc-800 dark:text-zinc-200 mt-1 whitespace-pre-wrap">
-                    {pinnedProgress.content}
-                  </p>
-                </div>
-              )}
-
-              {readme ? (
-                <div className="space-y-2">
-                  <div className="text-[11px] font-mono text-zinc-400 uppercase">{readme.file}</div>
-                  <MarkdownView content={readme.content} />
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-zinc-200 dark:border-zinc-800 p-8 text-center text-sm text-zinc-400">
-                  该项目目录下暂无 README.md
-                </div>
-              )}
-            </>
-          )}
-
-          {tab === 'run' && (
-            <div className="space-y-4">
-              {/* External Running Ports Banner */}
-              {inspectData && inspectData.externalPorts.length > 0 && (
-                <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 p-3.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                      <Radio className="w-3.5 h-3.5 animate-pulse" />
-                      外部运行检测 · 发现 {inspectData.externalPorts.length} 个本地监听端口
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void loadInspect()}
-                      disabled={inspecting}
-                      title="重新检测"
-                      className="p-1 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15 transition cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${inspecting ? 'animate-spin' : ''}`} />
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {inspectData.externalPorts.map((p) => (
-                      <a
-                        key={`${p.pid}-${p.port}`}
-                        href={p.url || `http://127.0.0.1:${p.port}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-300/70 dark:border-emerald-500/40 px-2.5 py-1 text-xs font-mono text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/60 dark:hover:bg-emerald-500/20 transition"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>http://127.0.0.1:{p.port}</span>
-                        <span className="text-[10px] text-zinc-400 font-sans">
-                          {p.command} · PID {p.pid}
-                        </span>
-                      </a>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Quick Commands */}
-              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                    快捷命令
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => void loadInspect()}
-                      disabled={inspecting}
-                      title="刷新环境检测"
-                      className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${inspecting ? 'animate-spin' : ''}`} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAddingCmd((v) => !v)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 px-2 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800 transition cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      自定义命令
-                    </button>
-                  </div>
-                </div>
-
-                {addingCmd && (
-                  <form onSubmit={handleAddCustomCommand} className="flex flex-wrap sm:flex-nowrap gap-2">
-                    <input
-                      value={newCmdLabel}
-                      onChange={(e) => setNewCmdLabel(e.target.value)}
-                      placeholder="名称（如：测试）"
-                      className="w-28 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 text-xs"
-                    />
-                    <input
-                      value={newCmdValue}
-                      onChange={(e) => setNewCmdValue(e.target.value)}
-                      placeholder="命令（如：npm test）"
-                      className="flex-1 min-w-0 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3 py-1.5 text-xs font-medium cursor-pointer"
-                    >
-                      添加
-                    </button>
-                  </form>
-                )}
-
-                {detectedQuickCommands.length === 0 && (project.commands ?? []).length === 0 ? (
-                  <div className="text-xs text-zinc-400">
-                    暂未检测到快捷脚本，可点击右上角「自定义命令」添加。
-                  </div>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {detectedQuickCommands.map((c) => (
-                      <button
-                        key={`detected-${c.label}-${c.command}`}
-                        type="button"
-                        disabled={busyRun || project.pathState === 'missing'}
-                        onClick={() => void handleRunQuickCommand(c.command)}
-                        title={c.command}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-700 dark:text-zinc-200 transition disabled:opacity-40 cursor-pointer"
-                      >
-                        <Play className="w-3 h-3 text-emerald-600 dark:text-emerald-400 fill-current" />
-                        <span className="font-medium">{c.label}</span>
-                        <span className="font-mono text-[10px] text-zinc-400 max-w-[140px] truncate">
-                          {c.command}
-                        </span>
-                      </button>
-                    ))}
-                    {(project.commands ?? []).map((c, idx) => (
-                      <div
-                        key={`custom-${idx}-${c.command}`}
-                        className="inline-flex items-center rounded-lg border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 overflow-hidden"
-                      >
-                        <button
-                          type="button"
-                          disabled={busyRun || project.pathState === 'missing'}
-                          onClick={() => void handleRunQuickCommand(c.command)}
-                          title={c.command}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-indigo-800 dark:text-indigo-200 hover:bg-indigo-100/70 dark:hover:bg-indigo-500/20 transition disabled:opacity-40 cursor-pointer"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          <span className="font-medium">{c.label}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleRemoveCustomCommand(idx)}
-                          title="移除自定义命令"
-                          className="px-1.5 py-1.5 text-indigo-400 hover:text-red-500 hover:bg-red-500/10 transition cursor-pointer"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <form onSubmit={handleSaveRunConfig} className="space-y-3 rounded-xl border border-zinc-200 dark:border-zinc-800 p-4">
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                    启动命令 {project.detectedRunCommand ? `（自动识别：${project.detectedRunCommand}）` : ''}
-                  </span>
-                  <input
-                    value={cmdDraft}
-                    onChange={(e) => setCmdDraft(e.target.value)}
-                    placeholder="例如：npm run dev 或 python3 app.py"
-                    className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 font-mono text-xs"
-                  />
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
-                    预览地址（可选，运行后会自动从日志识别 localhost 地址）
-                  </span>
-                  <input
-                    value={urlDraft}
-                    onChange={(e) => setUrlDraft(e.target.value)}
-                    placeholder="例如：http://127.0.0.1:5173"
-                    className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 font-mono text-xs"
-                  />
-                </label>
-                <div className="flex items-center justify-between">
-                  <button
-                    type="submit"
-                    className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    保存配置
-                  </button>
-                  {cmdSaved && <span className="text-xs text-emerald-600">已保存</span>}
-                </div>
-              </form>
-
-              {/* .env Checklist */}
-              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                    <KeyRound className="w-3.5 h-3.5 text-zinc-400" />
-                    环境变量 (.env) 检查清单
-                  </div>
-                  <span className="text-[11px] text-zinc-400">仅检查键名，不读取敏感值</span>
-                </div>
-                {!inspectData ? (
-                  <div className="text-xs text-zinc-400">检测中…</div>
-                ) : inspectData.envKeys.length === 0 ? (
-                  <div className="text-xs text-zinc-400">该项目目录未发现 .env 或 .env.example 文件</div>
-                ) : (
-                  <div className="divide-y divide-zinc-100 dark:divide-zinc-800/80 rounded-lg border border-zinc-100 dark:border-zinc-800 overflow-hidden">
-                    {inspectData.envKeys.map((item) => (
-                      <div
-                        key={item.key}
-                        className="flex items-center justify-between gap-2 px-3 py-2 bg-zinc-50/50 dark:bg-zinc-950/30 text-xs"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <code className="font-mono text-zinc-800 dark:text-zinc-200 truncate">
-                            {item.key}
-                          </code>
-                          <span className="text-[10px] text-zinc-400 shrink-0">{item.source}</span>
-                        </div>
-                        {item.filled ? (
-                          <span className="shrink-0 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/25 px-2 py-0.5 text-[10px] font-medium">
-                            已配置
-                          </span>
-                        ) : (
-                          <span className="shrink-0 rounded-full bg-amber-500/12 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/25 px-2 py-0.5 text-[10px] font-medium">
-                            未填写
-                          </span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="rounded-xl bg-zinc-950 text-zinc-200 p-4 font-mono text-xs h-80 overflow-y-auto space-y-1 border border-zinc-800">
-                {logs.length === 0 ? (
-                  <div className="text-zinc-500">尚未运行，点击右上角「启动」按钮查看实时日志…</div>
-                ) : (
-                  logs.map((l, idx) => (
-                    <div
-                      key={idx}
-                      className={`whitespace-pre-wrap break-all ${
-                        l.stream === 'stderr'
-                          ? 'text-amber-300'
-                          : l.stream === 'system'
-                            ? 'text-emerald-400'
-                            : 'text-zinc-200'
-                      }`}
-                    >
-                      {l.text}
-                    </div>
-                  ))
-                )}
-                <div ref={logEndRef} />
-              </div>
-            </div>
-          )}
-
           {tab === 'notes' && (
-            <div className="space-y-4">
-              <form onSubmit={handleAddNote} className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <select
-                    value={noteKind}
-                    onChange={(e) => setNoteKind(e.target.value as Note['kind'])}
-                    className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs"
-                  >
-                    <option value="progress">进展</option>
-                    <option value="decision">决策</option>
-                    <option value="milestone">里程碑</option>
-                    <option value="abandon">搁置原因</option>
-                  </select>
-                  {noteKind === 'progress' && (
-                    <label className="inline-flex items-center gap-1.5 text-xs text-zinc-500 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={notePin}
-                        onChange={(e) => setNotePin(e.target.checked)}
-                      />
-                      置顶到说明书顶部
-                    </label>
-                  )}
-                </div>
-                <textarea
-                  rows={3}
-                  value={noteContent}
-                  onChange={(e) => setNoteContent(e.target.value)}
-                  placeholder="记下怎么用、做到哪一步、下次想改什么…"
-                  className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-2 text-sm focus:outline-none"
-                />
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3.5 py-1.5 text-xs font-medium cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    添加手记
-                  </button>
-                </div>
-              </form>
-
-              <div className="space-y-2.5">
-                {notes.map((n) => (
-                  <div
-                    key={n.id}
-                    className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-1.5"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="rounded bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
-                          {NOTE_KIND_LABEL[n.kind]}
-                        </span>
-                        <span className="text-zinc-400">{formatRelativeTime(n.createdAt)}</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        {n.kind === 'progress' && (
-                          <button
-                            onClick={async () => {
-                              await api.patchNote(n.id, { pinned: !n.pinned });
-                              await loadDossier();
-                            }}
-                            className={`p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer ${
-                              n.pinned ? 'text-blue-600' : 'text-zinc-400'
-                            }`}
-                          >
-                            <Pin className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          onClick={async () => {
-                            await api.deleteNote(n.id);
-                            await loadDossier();
-                          }}
-                          className="p-1 rounded hover:bg-red-500/10 text-zinc-400 hover:text-red-500 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap">
-                      {n.content}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <UnifiedNotesTab
+              projectId={project.id}
+              notes={notes}
+              board={board}
+              onRefreshAll={refreshAll}
+              onBoardUpdated={(next) => {
+                setBoard(next);
+                onChanged();
+              }}
+              onError={showError}
+            />
           )}
 
           {tab === 'activity' && (
@@ -1327,7 +765,7 @@ export function ProjectDrawer({
                       {s.summary}
                     </div>
                     <div className="space-y-1">
-                      {s.events.slice(0, 8).map((ev) => (
+                      {s.events.slice(0, 12).map((ev) => (
                         <div key={ev.id} className="flex items-center gap-2 text-xs text-zinc-500">
                           <span className="font-mono text-[11px] text-zinc-400 shrink-0">
                             {formatDateTime(ev.occurredAt)}
@@ -1376,7 +814,7 @@ export function ProjectDrawer({
                     </button>
                     <button
                       onClick={() =>
-                        updateProject({
+                        void updateProject({
                           status: project.status === 'archived' ? 'active' : 'archived',
                         })
                       }
@@ -1387,7 +825,7 @@ export function ProjectDrawer({
                     </button>
                   </div>
                   <button
-                    onClick={handleDelete}
+                    onClick={() => void handleDelete()}
                     className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 transition cursor-pointer ${
                       confirmingDelete
                         ? 'bg-red-600 text-white font-medium'
@@ -1399,6 +837,419 @@ export function ProjectDrawer({
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {tab === 'run' && (
+            <div className="space-y-4">
+              {project.reportedRuntime?.running && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/75 dark:bg-emerald-500/10 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                      <Radio className="w-3.5 h-3.5 animate-pulse" />
+                      外部服务已主动上报运行中
+                    </div>
+                    {project.reportedRuntime.command && (
+                      <div className="font-mono text-[11px] text-zinc-500">{project.reportedRuntime.command}</div>
+                    )}
+                  </div>
+                  {project.reportedRuntime.url && isSafeHttpUrl(project.reportedRuntime.url) && (
+                    <a
+                      href={project.reportedRuntime.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 text-xs font-medium"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      {project.reportedRuntime.url}
+                    </a>
+                  )}
+                </div>
+              )}
+
+              {inspectData && inspectData.externalPorts.length > 0 && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <Radio className="w-3.5 h-3.5 animate-pulse" />
+                      外部运行检测 · 发现 {inspectData.externalPorts.length} 个本地监听端口
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadInspect()}
+                      disabled={inspecting}
+                      className="p-1 rounded-md text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/15 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${inspecting ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {inspectData.externalPorts.map((p) => (
+                      <a
+                        key={`${p.pid}-${p.port}`}
+                        href={isSafeHttpUrl(p.url) ? p.url : `http://127.0.0.1:${p.port}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-emerald-300/70 dark:border-emerald-500/40 px-2.5 py-1 text-xs font-mono text-emerald-700 dark:text-emerald-300"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>http://127.0.0.1:{p.port}</span>
+                        <span className="text-[10px] text-zinc-400 font-sans">
+                          {p.command} · PID {p.pid}
+                        </span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Commands */}
+              <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                    快捷命令
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void loadInspect()}
+                      disabled={inspecting}
+                      className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${inspecting ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddingCmd((v) => !v)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 px-2 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      自定义命令
+                    </button>
+                  </div>
+                </div>
+
+                {addingCmd && (
+                  <form onSubmit={(e) => void handleAddCustomCommand(e)} className="flex flex-wrap sm:flex-nowrap gap-2">
+                    <input
+                      value={newCmdLabel}
+                      onChange={(e) => setNewCmdLabel(e.target.value)}
+                      placeholder="名称（如：测试）"
+                      className="w-28 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 text-xs"
+                    />
+                    <input
+                      value={newCmdValue}
+                      onChange={(e) => setNewCmdValue(e.target.value)}
+                      placeholder="命令（如：npm test）"
+                      className="flex-1 min-w-0 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-900 px-3 py-1.5 text-xs font-medium cursor-pointer"
+                    >
+                      添加
+                    </button>
+                  </form>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  {detectedQuickCommands.map((c) => (
+                    <button
+                      key={`detected-${c.label}-${c.command}`}
+                      type="button"
+                      disabled={busyRun || project.pathState === 'missing'}
+                      onClick={() => void handleRun(c.command)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 hover:bg-zinc-100 dark:hover:bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-700 dark:text-zinc-200 disabled:opacity-40 cursor-pointer"
+                    >
+                      <Play className="w-3 h-3 text-emerald-600 fill-current" />
+                      <span className="font-medium">{c.label}</span>
+                    </button>
+                  ))}
+                  {(project.commands ?? []).map((c, idx) => (
+                    <div
+                      key={`custom-${idx}-${c.command}`}
+                      className="inline-flex items-center rounded-lg border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        disabled={busyRun || project.pathState === 'missing'}
+                        onClick={() => void handleRun(c.command)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-indigo-800 dark:text-indigo-200 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span className="font-medium">{c.label}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveCustomCommand(idx)}
+                        className="px-1.5 py-1.5 text-indigo-400 hover:text-red-500 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={(e) => void handleSaveRunConfig(e)} className="space-y-3 rounded-xl border border-zinc-200 dark:border-zinc-800 p-4">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                    启动命令 {project.detectedRunCommand ? `（自动识别：${project.detectedRunCommand}）` : ''}
+                  </span>
+                  <input
+                    value={cmdDraft}
+                    onChange={(e) => {
+                      runConfigDirtyRef.current = true;
+                      setCmdDraft(e.target.value);
+                    }}
+                    placeholder="例如：npm run dev 或 python3 app.py"
+                    className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                    预览地址（可选）
+                  </span>
+                  <input
+                    value={urlDraft}
+                    onChange={(e) => {
+                      runConfigDirtyRef.current = true;
+                      setUrlDraft(e.target.value);
+                    }}
+                    placeholder="例如：http://127.0.0.1:5173"
+                    className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-3 py-1.5 font-mono text-xs"
+                  />
+                </label>
+                <div className="flex items-center justify-between">
+                  <button
+                    type="submit"
+                    className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                  >
+                    保存配置
+                  </button>
+                  {cmdSaved && <span className="text-xs text-emerald-600">已保存</span>}
+                </div>
+              </form>
+
+              {/* Terminal Logs */}
+              <div className="rounded-xl bg-zinc-950 text-zinc-200 p-4 font-mono text-xs h-72 overflow-y-auto space-y-1 border border-zinc-800">
+                {logs.length === 0 ? (
+                  <div className="text-zinc-500">尚未运行，点击「启动」或任意快捷命令查看实时日志…</div>
+                ) : (
+                  logs.map((l, idx) => (
+                    <div
+                      key={idx}
+                      className={`whitespace-pre-wrap break-all ${
+                        l.stream === 'stderr'
+                          ? 'text-amber-300'
+                          : l.stream === 'system'
+                            ? 'text-emerald-400'
+                            : 'text-zinc-200'
+                      }`}
+                    >
+                      {l.text}
+                    </div>
+                  ))
+                )}
+                <div ref={logEndRef} />
+              </div>
+
+              {/* .env Checklist (keys only) */}
+              {inspectData && inspectData.envKeys.length > 0 && (
+                <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                      <KeyRound className="w-3.5 h-3.5 text-zinc-400" />
+                      环境变量 (.env) 键名检查
+                    </span>
+                    <span className="text-[11px] text-zinc-400">不读取敏感值</span>
+                  </div>
+                  <div className="divide-y divide-zinc-100 dark:divide-zinc-800 rounded-lg border border-zinc-100 dark:border-zinc-800 overflow-hidden">
+                    {inspectData.envKeys.map((item) => (
+                      <div key={item.key} className="flex items-center justify-between px-3 py-2 text-xs">
+                        <code className="font-mono text-zinc-800 dark:text-zinc-200 truncate">{item.key}</code>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            item.filled
+                              ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          {item.filled ? '已配置' : '未填写'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Cover & Links moved out of main recall screen to keep overview clean */}
+              <div className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-950/40 overflow-hidden">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void uploadCoverFile(file);
+                  }}
+                  className="hidden"
+                />
+                {project.coverUrl && (
+                  <img src={project.coverUrl} alt="" className="w-full h-36 object-cover border-b border-zinc-200/70 dark:border-zinc-800" />
+                )}
+                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 text-zinc-500">
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    {project.coverUrl ? '项目封面' : '封面图片（在此页面可直接 ⌘V 粘贴）'}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyCover}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs cursor-pointer"
+                    >
+                      {busyCover ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
+                      上传
+                    </button>
+                    {safeLiveUrl && (
+                      <button
+                        type="button"
+                        disabled={busyCover}
+                        onClick={async () => {
+                          setCoverError(null);
+                          setBusyCover(true);
+                          try {
+                            await api.captureCover(project.id, safeLiveUrl);
+                            await loadDossier();
+                            onChanged();
+                          } catch (err) {
+                            setCoverError((err as Error).message);
+                          } finally {
+                            setBusyCover(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs cursor-pointer"
+                      >
+                        <Camera className="w-3 h-3" />
+                        截图
+                      </button>
+                    )}
+                    {project.coverUrl && (
+                      <button
+                        type="button"
+                        disabled={busyCover}
+                        onClick={async () => {
+                          setBusyCover(true);
+                          try {
+                            await api.deleteCover(project.id);
+                            await loadDossier();
+                            onChanged();
+                          } finally {
+                            setBusyCover(false);
+                          }
+                        }}
+                        className="text-red-600 px-2 py-1 text-xs cursor-pointer"
+                      >
+                        移除
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {coverError && <div className="px-3.5 pb-2 text-xs text-red-600">{coverError}</div>}
+              </div>
+
+              <form onSubmit={(e) => void handleSaveLinks(e)} className="rounded-xl border border-zinc-200/80 dark:border-zinc-800 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-zinc-700 dark:text-zinc-300">项目链接</span>
+                  <div className="flex items-center gap-2">
+                    {linksSaved && <span className="text-emerald-600">已保存</span>}
+                    <button
+                      type="submit"
+                      className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-2.5 py-1 text-xs cursor-pointer"
+                    >
+                      保存链接
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    value={repoUrlDraft}
+                    onChange={(e) => {
+                      linksDirtyRef.current = true;
+                      setRepoUrlDraft(e.target.value);
+                    }}
+                    placeholder="GitHub 仓库 https://..."
+                    className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs"
+                  />
+                  <input
+                    value={deployUrlDraft}
+                    onChange={(e) => {
+                      linksDirtyRef.current = true;
+                      setDeployUrlDraft(e.target.value);
+                    }}
+                    placeholder="线上地址 https://..."
+                    className="rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </div>
+              </form>
+            </div>
+          )}
+
+          {tab === 'details' && (
+            <div className="space-y-4">
+              <div className="inline-flex items-center gap-1 rounded-xl bg-zinc-100 dark:bg-zinc-800 p-1">
+                <button
+                  type="button"
+                  onClick={() => setDetailsView('readme')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    detailsView === 'readme'
+                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  README 说明书
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDetailsView('board')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    detailsView === 'board'
+                      ? 'bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 shadow-xs'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  完整环境探测
+                </button>
+              </div>
+
+              {detailsView === 'readme' ? (
+                readme ? (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-mono text-zinc-400 uppercase">{readme.file}</div>
+                    <MarkdownView content={readme.content} />
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-zinc-200 dark:border-zinc-800 p-8 text-center text-sm text-zinc-400">
+                    {readmeLoadedFor === projectId ? '该项目目录下暂无 README.md' : '加载中…'}
+                  </div>
+                )
+              ) : (
+                <ConfigBoard
+                  projectId={project.id}
+                  refreshTick={refreshTick}
+                  onChanged={() => {
+                    void loadBoard();
+                    onChanged();
+                  }}
+                  onOpenRun={() => setTab('run')}
+                  onOpenReadme={() => setDetailsView('readme')}
+                />
+              )}
             </div>
           )}
         </div>

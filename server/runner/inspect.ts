@@ -478,12 +478,14 @@ export function saveCoverBase64(
     throw new Error('封面图片大小不能超过 5MB');
   }
 
-  if (!mime) {
-    mime = sniffImageMime(buffer);
-    if (!mime || !MIME_TO_EXT[mime]) {
-      throw new Error('无法识别的图片格式，仅支持 PNG、JPEG、WebP');
-    }
+  const sniffedMime = sniffImageMime(buffer);
+  if (!sniffedMime || !MIME_TO_EXT[sniffedMime]) {
+    throw new Error('无法识别的图片格式，仅支持 PNG、JPEG、WebP');
   }
+  if (mime && mime !== sniffedMime) {
+    throw new Error('图片内容与声明的格式不一致，仅支持真实 PNG、JPEG、WebP');
+  }
+  mime = sniffedMime;
 
   const ext = MIME_TO_EXT[mime];
   fs.mkdirSync(COVERS_DIR, { recursive: true });

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { SseHub } from '../sse.js';
-import type { ProjectRuntimeDTO } from '../types.js';
+import type { ProjectRuntimeDTO, ReportedRuntimeDTO } from '../types.js';
 
 const execFileAsync = promisify(execFile);
 const MAX_LOG_LINES = 250;
@@ -27,7 +27,10 @@ export function detectRunCommand(projectPath: string): string | null {
         ? 'pnpm'
         : fs.existsSync(path.join(projectPath, 'yarn.lock'))
           ? 'yarn'
-          : 'npm';
+          : fs.existsSync(path.join(projectPath, 'bun.lockb')) ||
+              fs.existsSync(path.join(projectPath, 'bun.lock'))
+            ? 'bun'
+            : 'npm';
 
       for (const name of ['dev', 'start', 'serve', 'preview']) {
         if (scripts[name]) {
@@ -141,8 +144,32 @@ interface RunnerEntry {
 
 export class ProcessRunner {
   private entries = new Map<string, RunnerEntry>();
+  private externalReports = new Map<string, ReportedRuntimeDTO>();
 
   constructor(private sse: SseHub) {}
+
+  reportExternalRuntime(
+    projectId: string,
+    payload: { running: boolean; url?: string | null; command?: string | null },
+  ): ReportedRuntimeDTO {
+    const report: ReportedRuntimeDTO = {
+      running: payload.running,
+      url: payload.url ?? null,
+      command: payload.command ?? null,
+      reportedAt: Date.now(),
+    };
+    if (payload.running) {
+      this.externalReports.set(projectId, report);
+    } else {
+      this.externalReports.delete(projectId);
+    }
+    this.sse.broadcast('runner_state', { projectId, runtime: this.getState(projectId), reportedRuntime: report });
+    return report;
+  }
+
+  getExternalRuntime(projectId: string): ReportedRuntimeDTO | null {
+    return this.externalReports.get(projectId) ?? null;
+  }
 
   getState(projectId: string): ProjectRuntimeDTO {
     const entry = this.entries.get(projectId);

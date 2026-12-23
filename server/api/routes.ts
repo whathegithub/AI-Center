@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { normalizeProjectPath } from '../config.js';
+import { isSafeHttpUrl, normalizeProjectPath, PORT, PROJECT_ROOT } from '../config.js';
 import { loadSettings, saveSettings, type SqliteAdapter } from '../db/index.js';
 import {
   deleteProjectSearchEntries,
@@ -17,6 +17,14 @@ import {
   parseConfigBoardStore,
   serializeConfigBoardStore,
 } from '../configBoard.js';
+import {
+  buildGlobalRuleSnippet,
+  buildMcpConfigJson,
+  buildProjectContextMarkdown,
+  containsLikelySecret,
+  syncContextToProject,
+  syncMcpProtocolToProject,
+} from '../context.js';
 import { isPathAllowedForBrowse, listSubdirectories, scanForProjects } from '../discovery/index.js';
 import { generateLlmSessionSummary } from '../dossier/sessions.js';
 import {
@@ -125,6 +133,12 @@ function buildProjectDTO(
     "SELECT * FROM events WHERE project_id = ? AND type = 'commit' ORDER BY occurred_at DESC LIMIT 1",
     row.id,
   );
+  const pinnedProgressRow = db.get<{ content: string }>(
+    "SELECT content FROM notes WHERE project_id = ? AND kind = 'progress' AND pinned = 1 LIMIT 1",
+    row.id,
+  );
+  const manualStore = parseConfigBoardStore(row.config_board);
+  const pendingChecklistCount = manualStore.items.filter((item) => !item.done).length;
   let latestCommit: ProjectDTO['latestCommit'] = null;
   if (latestCommitRow) {
     const p = parseJson<Record<string, unknown>>(latestCommitRow.payload, {});
@@ -177,8 +191,11 @@ function buildProjectDTO(
     currentBranch: gitSnap?.isRepo ? gitSnap.branch : null,
     latestCommit,
     dirtyCount: gitSnap?.isRepo ? gitSnap.worktree.total : 0,
+    pinnedProgress: pinnedProgressRow?.content?.trim() || null,
+    pendingChecklistCount,
     degradedWatcher: scheduler.isWatcherDegraded(row.id),
     runtime: runner.getState(row.id),
+    reportedRuntime: runner.getExternalRuntime(row.id),
   };
 }
 
@@ -304,6 +321,15 @@ export function registerApiRoutes(
   });
 
   // Update project
+  const safeOptionalUrlSchema = z
+    .string()
+    .max(500)
+    .refine((val) => val.trim() === '' || isSafeHttpUrl(val), {
+      message: '仅支持 http:// 或 https:// 链接',
+    })
+    .nullable()
+    .optional();
+
   const patchProjectSchema = z.object({
     name: z.string().min(1).max(120).optional(),
     summary: z.string().max(500).nullable().optional(),
@@ -312,9 +338,9 @@ export function registerApiRoutes(
     icon: z.string().max(16).nullable().optional(),
     accent: z.string().max(24).nullable().optional(),
     runCommand: z.string().max(300).nullable().optional(),
-    previewUrl: z.string().max(300).nullable().optional(),
-    repoUrl: z.string().max(500).nullable().optional(),
-    deployUrl: z.string().max(500).nullable().optional(),
+    previewUrl: safeOptionalUrlSchema,
+    repoUrl: safeOptionalUrlSchema,
+    deployUrl: safeOptionalUrlSchema,
     commands: z
       .array(
         z.object({
@@ -539,17 +565,16 @@ export function registerApiRoutes(
       Boolean(analysis.summary) && (!existing.summary || existing.summary_source === 'auto');
     const nextSummary = shouldFillSummary ? analysis.summary : existing.summary;
     const nextSummarySource = shouldFillSummary ? 'auto' : existing.summary_source;
-    const nextRunCommand =
-      !existing.run_command && analysis.runCommand ? analysis.runCommand : existing.run_command;
 
+    // SECURITY: Never silently overwrite run_command from LLM output (prompt injection -> RCE).
+    // Keep analysis.runCommand inside ai_profile so the user can review and explicitly apply it.
     db.run(
       `UPDATE projects
-       SET ai_profile = ?, summary = ?, summary_source = ?, run_command = ?, updated_at = ?
+       SET ai_profile = ?, summary = ?, summary_source = ?, updated_at = ?
        WHERE id = ?`,
       JSON.stringify(analysis),
       nextSummary,
       nextSummarySource,
-      nextRunCommand,
       now,
       id,
     );
@@ -584,12 +609,6 @@ export function registerApiRoutes(
       detectExternalPorts(existing.path),
       detectGitRemoteUrl(existing.path),
     ]);
-
-    if (!existing.repo_url && detectedRepoUrl) {
-      const now = Date.now();
-      db.run('UPDATE projects SET repo_url = ?, updated_at = ? WHERE id = ?', detectedRepoUrl, now, id);
-      sse.broadcast('project_updated', { projectId: id });
-    }
 
     return {
       envKeys,
@@ -677,6 +696,304 @@ export function registerApiRoutes(
       manual: nextStore,
       externalPorts,
     });
+  });
+
+  // Portable AI Context Brief (read-only generation + explicit user-triggered export)
+  const buildProjectContextPayload = async (row: ProjectRow) => {
+    const settings = loadSettings(db);
+    const project = buildProjectDTO(db, scheduler, runner, row, settings.stalledDays);
+    const manual = parseConfigBoardStore(row.config_board);
+    const externalPorts = await detectExternalPorts(row.path);
+    const board = await buildConfigBoard({
+      project,
+      envKeys: inspectEnvFiles(row.path),
+      detectedCommands: detectProjectCommands(row.path),
+      manual,
+      externalPorts,
+    });
+    const noteRows = db.all<NoteRow>(
+      'SELECT * FROM notes WHERE project_id = ? ORDER BY pinned DESC, created_at DESC LIMIT 30',
+      row.id,
+    );
+    const notes = noteRows.map(mapNote);
+    const pinnedProgress = notes.find((n) => n.kind === 'progress' && n.pinned) ?? null;
+    const eventRows = db.all<EventRow>(
+      'SELECT * FROM events WHERE project_id = ? ORDER BY occurred_at DESC, id DESC LIMIT 10',
+      row.id,
+    );
+    const markdown = buildProjectContextMarkdown({
+      project,
+      pinnedProgress,
+      notes,
+      recentEvents: eventRows.map(mapEvent),
+      board,
+    });
+    return { markdown, fileName: `${project.name.replace(/[^\w.-]+/g, '-') || 'project'}-context.md` };
+  };
+
+  app.get('/api/projects/:id/context', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+    return buildProjectContextPayload(existing);
+  });
+
+  const syncContextSchema = z.object({
+    mode: z.enum(['file', 'agents_section']).default('file'),
+  });
+
+  app.post('/api/projects/:id/sync-context', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+    const parsed = syncContextSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: '同步参数无效' });
+
+    try {
+      const { markdown } = await buildProjectContextPayload(existing);
+      const result = syncContextToProject(existing.path, markdown, parsed.data.mode);
+      return { ok: true, ...result };
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/projects/:id/sync-mcp-protocol', (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+    try {
+      const result = syncMcpProtocolToProject(existing.path);
+      return { ok: true, ...result };
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // MCP & External Runtime Push Integration (local-only, by normalized path)
+  // -------------------------------------------------------------------------
+  const findProjectByPath = (rawPath: string): ProjectRow | undefined => {
+    const norm = normalizeProjectPath(rawPath);
+    return db.get<ProjectRow>('SELECT * FROM projects WHERE path_key = ?', norm.pathKey);
+  };
+
+  app.get('/api/mcp/info', (req) => {
+    const hostHeader = req.headers.host || `127.0.0.1:${PORT}`;
+    const serverUrl = `http://${hostHeader}`;
+    const mcpEntryPath = path.join(PROJECT_ROOT, 'dist', 'server', 'mcp.js');
+    const configJson = buildMcpConfigJson(mcpEntryPath, serverUrl);
+    const globalRuleSnippet = buildGlobalRuleSnippet();
+    const runtimeCurlSnippet = `curl -fsS -X POST ${serverUrl}/api/runtime/report -H "Content-Type: application/json" -d "{\\"path\\":\\"$(pwd)\\",\\"status\\":\\"running\\",\\"url\\":\\"http://127.0.0.1:3000\\"}" >/dev/null 2>&1 || true`;
+    return {
+      mcpEntryPath,
+      serverUrl,
+      configJson,
+      globalRuleSnippet,
+      runtimeCurlSnippet,
+    };
+  });
+
+  const mcpPathSchema = z.object({ path: z.string().min(1).max(1000) });
+
+  app.post('/api/mcp/context', async (req, reply) => {
+    const parsed = mcpPathSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: '请提供有效的 projectPath' });
+    const row = findProjectByPath(parsed.data.path);
+    if (!row) {
+      return reply.code(404).send({
+        registered: false,
+        error: '该项目尚未在 AI-Center 收录，已忽略。如需追踪请先在界面导入该目录。',
+      });
+    }
+    const { markdown, fileName } = await buildProjectContextPayload(row);
+    return { registered: true, projectId: row.id, name: row.name, fileName, markdown };
+  });
+
+  const mcpProgressSchema = z.object({
+    path: z.string().min(1).max(1000),
+    content: z.string().trim().min(1).max(4000),
+    pin: z.boolean().optional(),
+  });
+
+  app.post('/api/mcp/progress', (req, reply) => {
+    const parsed = mcpProgressSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: '进展参数无效' });
+    if (containsLikelySecret(parsed.data.content)) {
+      return reply.code(400).send({ error: '检测到疑似密钥或 Token 明文，已拒绝记录。请仅描述存放位置。' });
+    }
+    const row = findProjectByPath(parsed.data.path);
+    if (!row) {
+      return reply.code(404).send({
+        registered: false,
+        error: '该项目尚未在 AI-Center 收录，已忽略。',
+      });
+    }
+    const shouldPin = parsed.data.pin !== false;
+    const now = Date.now();
+    const noteId = db.transaction(() => {
+      if (shouldPin) {
+        db.run(
+          "UPDATE notes SET pinned = 0 WHERE project_id = ? AND kind = 'progress' AND pinned = 1",
+          row.id,
+        );
+      }
+      const res = db.run(
+        "INSERT INTO notes (project_id, kind, content, pinned, created_at) VALUES (?, 'progress', ?, ?, ?)",
+        row.id,
+        parsed.data.content,
+        shouldPin ? 1 : 0,
+        now,
+      );
+      upsertSearchEntry(db, 'note', String(res.lastInsertRowid), row.id, now, parsed.data.content);
+      db.run('UPDATE projects SET last_active_at = ?, updated_at = ? WHERE id = ?', now, now, row.id);
+      return res.lastInsertRowid;
+    });
+    sse.broadcast('project_updated', { projectId: row.id });
+    return reply.code(201).send({ ok: true, registered: true, projectId: row.id, noteId, pinned: shouldPin });
+  });
+
+  const mcpNoteSchema = z.object({
+    path: z.string().min(1).max(1000),
+    kind: z.enum(['decision', 'milestone', 'abandon', 'progress']),
+    content: z.string().trim().min(1).max(4000),
+  });
+
+  app.post('/api/mcp/note', (req, reply) => {
+    const parsed = mcpNoteSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: '笔记参数无效' });
+    if (containsLikelySecret(parsed.data.content)) {
+      return reply.code(400).send({ error: '检测到疑似密钥或 Token 明文，已拒绝记录。' });
+    }
+    const row = findProjectByPath(parsed.data.path);
+    if (!row) {
+      return reply.code(404).send({
+        registered: false,
+        error: '该项目尚未在 AI-Center 收录，已忽略。',
+      });
+    }
+    const now = Date.now();
+    const noteId = db.transaction(() => {
+      const res = db.run(
+        'INSERT INTO notes (project_id, kind, content, pinned, created_at) VALUES (?, ?, ?, 0, ?)',
+        row.id,
+        parsed.data.kind,
+        parsed.data.content,
+        now,
+      );
+      upsertSearchEntry(db, 'note', String(res.lastInsertRowid), row.id, now, parsed.data.content);
+      db.run('UPDATE projects SET last_active_at = ?, updated_at = ? WHERE id = ?', now, now, row.id);
+      return res.lastInsertRowid;
+    });
+    sse.broadcast('project_updated', { projectId: row.id });
+    return reply.code(201).send({ ok: true, registered: true, projectId: row.id, noteId });
+  });
+
+  const mcpChecklistSchema = z.object({
+    path: z.string().min(1).max(1000),
+    label: z.string().trim().min(1).max(120),
+    value: z.string().max(2000).optional(),
+    note: z.string().max(1000).optional(),
+    done: z.boolean().optional(),
+  });
+
+  app.post('/api/mcp/checklist', (req, reply) => {
+    const parsed = mcpChecklistSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: '待办参数无效' });
+    if (
+      containsLikelySecret(parsed.data.label) ||
+      containsLikelySecret(parsed.data.value) ||
+      containsLikelySecret(parsed.data.note)
+    ) {
+      return reply.code(400).send({ error: '检测到疑似密钥或 Token 明文，已拒绝记录。请仅写键名或存放位置。' });
+    }
+    const row = findProjectByPath(parsed.data.path);
+    if (!row) {
+      return reply.code(404).send({
+        registered: false,
+        error: '该项目尚未在 AI-Center 收录，已忽略。',
+      });
+    }
+    const store = parseConfigBoardStore(row.config_board);
+    const now = Date.now();
+    const labelLower = parsed.data.label.toLowerCase();
+    const existingIdx = store.items.findIndex((i) => i.label.toLowerCase() === labelLower);
+    let itemId: string;
+    if (existingIdx >= 0) {
+      const prev = store.items[existingIdx];
+      itemId = prev.id;
+      store.items[existingIdx] = {
+        ...prev,
+        label: parsed.data.label,
+        value: parsed.data.value !== undefined ? parsed.data.value.trim() : prev.value,
+        note: parsed.data.note !== undefined ? (parsed.data.note.trim() || null) : prev.note,
+        done: parsed.data.done ?? prev.done,
+        updatedAt: now,
+      };
+    } else {
+      if (store.items.length >= 60) {
+        return reply.code(400).send({ error: '该项目的待办清单已达 60 条上限' });
+      }
+      itemId = crypto.randomUUID();
+      store.items.push({
+        id: itemId,
+        label: parsed.data.label,
+        value: parsed.data.value?.trim() ?? '',
+        note: parsed.data.note?.trim() || null,
+        done: parsed.data.done ?? false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    db.run(
+      'UPDATE projects SET config_board = ?, updated_at = ? WHERE id = ?',
+      serializeConfigBoardStore(store),
+      now,
+      row.id,
+    );
+    sse.broadcast('project_updated', { projectId: row.id });
+    return {
+      ok: true,
+      registered: true,
+      projectId: row.id,
+      itemId,
+      updated: existingIdx >= 0,
+    };
+  });
+
+  const runtimeReportSchema = z.object({
+    path: z.string().min(1).max(1000),
+    status: z.enum(['running', 'stopped']),
+    url: z.string().max(500).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    command: z.string().max(300).optional(),
+  });
+
+  app.post('/api/runtime/report', (req, reply) => {
+    const parsed = runtimeReportSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: '运行状态参数无效' });
+    const row = findProjectByPath(parsed.data.path);
+    if (!row) {
+      return reply.code(404).send({
+        registered: false,
+        error: '该项目尚未在 AI-Center 收录，已忽略。',
+      });
+    }
+    let resolvedUrl: string | null = null;
+    if (parsed.data.url?.trim()) {
+      if (!isSafeHttpUrl(parsed.data.url)) {
+        return reply.code(400).send({ error: '仅支持 http:// 或 https:// 地址' });
+      }
+      resolvedUrl = parsed.data.url.trim();
+    } else if (parsed.data.port) {
+      resolvedUrl = `http://127.0.0.1:${parsed.data.port}`;
+    }
+    const reportedRuntime = runner.reportExternalRuntime(row.id, {
+      running: parsed.data.status === 'running',
+      url: resolvedUrl,
+      command: parsed.data.command?.trim() || null,
+    });
+    return { ok: true, registered: true, projectId: row.id, reportedRuntime };
   });
 
   // Project README
@@ -1114,8 +1431,8 @@ export function registerApiRoutes(
     if (mode === 'container') {
       if (!rawPath.trim()) return reply.code(400).send({ error: '请提供要扫描的父目录路径' });
       const norm = normalizeProjectPath(rawPath);
-      if (!isPathAllowedForBrowse(norm.path, [...roots, norm.path])) {
-        return reply.code(403).send({ error: '无权扫描该路径' });
+      if (!isPathAllowedForBrowse(norm.path, roots)) {
+        return reply.code(403).send({ error: '仅允许扫描用户主目录或已配置扫描根下的路径' });
       }
       if (saveRoot && norm.exists) {
         db.run(
@@ -1232,15 +1549,22 @@ export function registerApiRoutes(
     );
     return {
       driver: db.driver,
+      platform: process.platform,
       sseClients: sse.clientCount,
       projects: counts ?? { total: 0, active: 0, missing: 0 },
       scheduler: scheduler.getStatus(),
     };
   });
 
-  // Settings
+  // Settings (never return plaintext llmApiKey to the browser)
+  const sanitizeSettings = (s: ReturnType<typeof loadSettings>) => ({
+    ...s,
+    llmApiKey: '',
+    hasLlmApiKey: Boolean(s.llmApiKey && s.llmApiKey.trim()),
+  });
+
   app.get('/api/settings', () => {
-    return { settings: loadSettings(db) };
+    return { settings: sanitizeSettings(loadSettings(db)) };
   });
 
   const settingsPatchSchema = z.object({
@@ -1257,16 +1581,24 @@ export function registerApiRoutes(
     llmApiUrl: z.string().optional(),
     llmModel: z.string().optional(),
     llmApiKey: z.string().optional(),
+    clearLlmApiKey: z.boolean().optional(),
   });
 
   app.put('/api/settings', (req, reply) => {
     const parsed = settingsPatchSchema.safeParse(req.body);
     if (!parsed.success) return reply.code(400).send({ error: '设置项无效' });
-    const next = saveSettings(db, parsed.data);
+    const { clearLlmApiKey, llmApiKey, ...rest } = parsed.data;
+    const patch: Record<string, unknown> = { ...rest };
+    if (clearLlmApiKey) {
+      patch.llmApiKey = '';
+    } else if (typeof llmApiKey === 'string' && llmApiKey.trim().length > 0) {
+      patch.llmApiKey = llmApiKey.trim();
+    }
+    const next = saveSettings(db, patch);
     if (parsed.data.pollIntervalSec !== undefined) {
       scheduler.reschedulePoll();
     }
     sse.broadcast('settings_updated', {});
-    return { settings: next };
+    return { settings: sanitizeSettings(next) };
   });
 }

@@ -36,6 +36,7 @@ import type { LucideIcon } from 'lucide-react';
 import {
   api,
   formatDateTime,
+  isSafeHttpUrl,
   type ConfigBoardItem,
   type ConfigBoardManualItem,
   type ConfigBoardManualItemInput,
@@ -531,7 +532,7 @@ function ConfigItemRow({ item, copyFeedback, onCopy }: ConfigItemRowProps) {
               )}
             </button>
           )}
-          {item.href && (
+          {item.href && isSafeHttpUrl(item.href) && (
             <a
               href={item.href}
               target="_blank"

@@ -1,5 +1,6 @@
 import type { AppSettings } from '../config.js';
 import type { SqliteAdapter } from '../db/index.js';
+import { callChatCompletion } from '../llm/client.js';
 import type { EventRow, WorkSessionMetrics, WorkSessionRow } from '../types.js';
 
 function formatTsRange(startedAt: number, endedAt: number | null): string {
@@ -280,39 +281,18 @@ export async function generateLlmSessionSummary(
   structuredSummary: string,
   eventTitles: string[],
 ): Promise<string | null> {
-  if (!settings.llmSummaryEnabled || !settings.llmApiUrl || !settings.llmModel) {
-    return null;
-  }
-  try {
-    const res = await fetch(settings.llmApiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(settings.llmApiKey ? { Authorization: `Bearer ${settings.llmApiKey}` } : {}),
+  return callChatCompletion(
+    settings,
+    [
+      {
+        role: 'system',
+        content: '你是研发进展助手。请根据给定的结构化工作片段与事件标题，用一句简洁中文（不超过 80 字）总结本阶段完成了什么，不要编造信息。',
       },
-      body: JSON.stringify({
-        model: settings.llmModel,
-        messages: [
-          {
-            role: 'system',
-            content: '你是研发进展助手。请根据给定的结构化工作片段与事件标题，用一句简洁中文（不超过 80 字）总结本阶段完成了什么，不要编造信息。',
-          },
-          {
-            role: 'user',
-            content: `结构化摘要：${structuredSummary}\n事件列表：\n${eventTitles.slice(0, 30).join('\n')}`,
-          },
-        ],
-        temperature: 0.2,
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const content = data.choices?.[0]?.message?.content?.trim();
-    return content || null;
-  } catch {
-    return null;
-  }
+      {
+        role: 'user',
+        content: `结构化摘要：${structuredSummary}\n事件列表：\n${eventTitles.slice(0, 30).join('\n')}`,
+      },
+    ],
+    { temperature: 0.2, timeoutMs: 15_000 },
+  );
 }

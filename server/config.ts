@@ -5,7 +5,20 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+function resolveProjectRoot(startDir: string): string {
+  let dir = startDir;
+  for (let i = 0; i < 4; i++) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.resolve(startDir, '..', '..');
+}
+
+export const PROJECT_ROOT = resolveProjectRoot(__dirname);
 export const HOST = '127.0.0.1';
 export const PORT = Number(process.env.PORT ?? 8787);
 export const DATA_DIR = process.env.LEDGER_DATA_DIR
@@ -101,8 +114,19 @@ export function normalizeProjectPath(rawPath: string): {
 }
 
 export function isSubpath(parent: string, child: string): boolean {
-  const normParent = process.platform === 'darwin' ? parent.toLowerCase() : parent;
-  const normChild = process.platform === 'darwin' ? child.toLowerCase() : child;
+  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
+  const normParent = caseInsensitive ? parent.toLowerCase() : parent;
+  const normChild = caseInsensitive ? child.toLowerCase() : child;
   const rel = path.relative(normParent, normChild);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export function isSafeHttpUrl(raw: string | null | undefined): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }

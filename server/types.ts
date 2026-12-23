@@ -66,10 +66,22 @@ export interface ProjectCommandDTO {
 
 export interface ProjectAIProfileDTO {
   summary: string;
+  purpose?: string;
   features: string[];
   runCommand: string | null;
+  prerequisites?: string[];
+  quickCommands?: ProjectCommandDTO[];
+  gotchas?: string[];
+  nextSteps?: string[];
   source: 'llm' | 'heuristic';
   analyzedAt: number;
+}
+
+export interface ReportedRuntimeDTO {
+  running: boolean;
+  url: string | null;
+  command: string | null;
+  reportedAt: number;
 }
 
 export interface ProjectDTO {
@@ -103,8 +115,11 @@ export interface ProjectDTO {
   currentBranch: string | null;
   latestCommit: { hash: string; subject: string; date: number } | null;
   dirtyCount: number;
+  pinnedProgress: string | null;
+  pendingChecklistCount: number;
   degradedWatcher: boolean;
   runtime: ProjectRuntimeDTO;
+  reportedRuntime: ReportedRuntimeDTO | null;
 }
 
 export type ConfigBoardTone = 'ready' | 'todo' | 'warn' | 'info';

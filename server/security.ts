@@ -26,7 +26,10 @@ export function registerLocalSecurity(app: FastifyInstance, port: number): void 
     if (!isApi) return;
 
     const isWrite = req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS';
-    const isSensitiveRead = url.startsWith('/api/fs/') || url.startsWith('/api/discovery/');
+    const isSensitiveRead =
+      url.startsWith('/api/fs/') ||
+      url.startsWith('/api/discovery/') ||
+      url.startsWith('/api/settings');
 
     if (isWrite || isSensitiveRead) {
       const origin = req.headers.origin?.toLowerCase();
@@ -35,7 +38,7 @@ export function registerLocalSecurity(app: FastifyInstance, port: number): void 
         return;
       }
       const fetchSite = req.headers['sec-fetch-site'];
-      if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'same-site' && fetchSite !== 'none') {
+      if (fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none') {
         reply.code(403).send({ error: 'Cross-site request blocked' });
         return;
       }

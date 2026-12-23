@@ -112,10 +112,22 @@ export class CollectionScheduler {
     sealInactiveSessions(this.db, settings.sessionGapMinutes);
     if (settings.retentionDays > 0) {
       const cutoff = Date.now() - settings.retentionDays * 86_400_000;
-      this.db.run(
-        "DELETE FROM events WHERE type IN ('worktree_change', 'lockfile_changed') AND detected_at < ?",
-        cutoff,
-      );
+      this.db.transaction(() => {
+        const stale = this.db.all<{ id: number }>(
+          "SELECT id FROM events WHERE type IN ('worktree_change', 'lockfile_changed') AND detected_at < ?",
+          cutoff,
+        );
+        for (const row of stale) {
+          this.db.run(
+            "DELETE FROM search_index WHERE entity_type = 'event' AND entity_id = ?",
+            String(row.id),
+          );
+        }
+        this.db.run(
+          "DELETE FROM events WHERE type IN ('worktree_change', 'lockfile_changed') AND detected_at < ?",
+          cutoff,
+        );
+      });
     }
   }
 
