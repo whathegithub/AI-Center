@@ -10,6 +10,7 @@ import {
   Github,
   Globe,
   ListTodo,
+  Map as MapIcon,
   Pin,
   Play,
   Square,
@@ -265,8 +266,57 @@ export function ProjectCard({ project, platform = 'darwin', onSelect, onRefresh,
         </div>
 
         <p className="text-xs text-zinc-600 dark:text-zinc-400 line-clamp-2 leading-relaxed min-h-[2.25rem]">
-          {project.summary || <span className="text-zinc-400">打开后点击「生成 Runbook」自动提炼说明</span>}
+          {project.projectMap?.overview ||
+            project.summary || <span className="text-zinc-400">打开后点击「生成 Runbook」自动提炼说明</span>}
         </p>
+
+        {/* Project Map glanceable progress strip */}
+        {project.projectMap?.exists && (
+          <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/60 dark:bg-indigo-500/[0.08] px-2.5 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[10.5px]">
+              <span className="inline-flex items-center gap-1 font-medium text-indigo-800 dark:text-indigo-200 min-w-0">
+                <MapIcon className="w-3 h-3 text-indigo-500 shrink-0" />
+                <span className="truncate">
+                  {project.projectMap.counts.total > 0
+                    ? `模块 ${project.projectMap.counts.done}/${project.projectMap.counts.total}`
+                    : '项目地图'}
+                </span>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {project.projectMap.counts.blocked > 0 && (
+                  <span className="rounded bg-rose-500/15 text-rose-700 dark:text-rose-300 px-1.5 py-0.2 font-medium">
+                    {project.projectMap.counts.blocked} 卡点
+                  </span>
+                )}
+                {project.projectMap.progress !== null && (
+                  <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                    {project.projectMap.progress}%
+                  </span>
+                )}
+              </div>
+            </div>
+            {project.projectMap.progress !== null && (
+              <div className="h-1.5 w-full rounded-full bg-indigo-200/60 dark:bg-indigo-950/80 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    project.projectMap.counts.blocked > 0
+                      ? 'bg-rose-500'
+                      : project.projectMap.progress >= 100
+                        ? 'bg-emerald-500'
+                        : 'bg-indigo-500'
+                  }`}
+                  style={{ width: `${Math.max(0, Math.min(100, project.projectMap.progress))}%` }}
+                />
+              </div>
+            )}
+            {project.projectMap.focus && (
+              <div className="text-[11px] text-indigo-900/90 dark:text-indigo-100/90 truncate">
+                <span className="text-indigo-600/80 dark:text-indigo-300/80 mr-1">聚焦：</span>
+                {project.projectMap.focus}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Pinned progress (where did I leave off?) */}
         {project.pinnedProgress && (

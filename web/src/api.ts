@@ -106,7 +106,46 @@ export interface McpInfo {
   serverUrl: string;
   configJson: string;
   globalRuleSnippet: string;
+  projectMapRuleSnippet: string;
   runtimeCurlSnippet: string;
+}
+
+export type ProjectMapModuleStatus = 'done' | 'in_progress' | 'blocked' | 'todo';
+
+export interface ProjectMapModule {
+  name: string;
+  status: ProjectMapModuleStatus;
+  detail: string | null;
+}
+
+export interface ProjectMap {
+  exists: boolean;
+  file: string | null;
+  hash: string | null;
+  mtimeMs: number | null;
+  stage: ProjectStage | null;
+  progress: number | null;
+  focus: string | null;
+  updatedAtText: string | null;
+  overview: string | null;
+  modules: ProjectMapModule[];
+  nextSteps: string[];
+  blockers: string[];
+  decisions: string[];
+  counts: {
+    done: number;
+    inProgress: number;
+    blocked: number;
+    todo: number;
+    total: number;
+  };
+}
+
+export interface ProjectMapPayload {
+  map: ProjectMap | null;
+  raw: string | null;
+  template: string;
+  initPrompt: string;
 }
 
 export interface Project {
@@ -145,6 +184,7 @@ export interface Project {
   degradedWatcher: boolean;
   runtime: ProjectRuntime;
   reportedRuntime: ReportedRuntime | null;
+  projectMap: ProjectMap | null;
 }
 
 export interface LedgerEvent {
@@ -279,6 +319,18 @@ export const api = {
       body: JSON.stringify({ mode }),
     }),
   getMcpInfo: () => req<McpInfo>('/api/mcp/info'),
+  getProjectMap: (id: string) => req<ProjectMapPayload>(`/api/projects/${id}/project-map`),
+  initProjectMap: (
+    id: string,
+    body?: { location?: 'root' | 'dot_ai'; overwrite?: boolean },
+  ) =>
+    req<{ ok: boolean; file: string; targetPath: string; map: ProjectMap; raw: string }>(
+      `/api/projects/${id}/project-map/init`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      },
+    ),
   syncMcpProtocol: (id: string) =>
     req<{ ok: boolean; targetPath: string; fileName: string }>(
       `/api/projects/${id}/sync-mcp-protocol`,
@@ -481,6 +533,7 @@ export const EVENT_TYPE_LABEL: Record<string, string> = {
   version_change: '版本',
   tag_added: '标签',
   changelog_updated: '日志',
+  project_map_updated: '项目地图',
   dep_added: '加依赖',
   dep_removed: '删依赖',
   dep_changed: '升依赖',

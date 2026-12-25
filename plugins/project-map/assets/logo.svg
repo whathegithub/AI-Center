@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="28" y1="24" x2="228" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="55%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </linearGradient>
+    <linearGradient id="routeDone" x1="72" y1="176" x2="132" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#6EE7B7" />
+    </linearGradient>
+    <linearGradient id="pinGrad" x1="158" y1="54" x2="196" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E0E7FF" />
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="24" y="24" width="208" height="208" rx="46" />
+    </clipPath>
+  </defs>
+
+  <!-- Main squircle container (~10% outer transparent margin) -->
+  <rect x="24" y="24" width="208" height="208" rx="46" fill="url(#bg)" />
+
+  <!-- Subtle folded-map background panels -->
+  <g clip-path="url(#tileClip)">
+    <polygon points="24,24 94,24 94,232 24,232" fill="#FFFFFF" fill-opacity="0.06" />
+    <polygon points="162,24 232,24 232,232 162,232" fill="#0F172A" fill-opacity="0.10" />
+    <line x1="94" y1="24" x2="94" y2="232" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2" />
+    <line x1="162" y1="24" x2="162" y2="232" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="2" />
+  </g>
+
+  <!-- Crisp inner border for contrast on dark & light themes -->
+  <rect x="25.5" y="25.5" width="205" height="205" rx="44.5" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="3" />
+
+  <!-- Upcoming dashed roadmap path (center -> top-right pin base) -->
+  <path
+    d="M128 130 C142 114, 152 126, 174 112"
+    stroke="#FFFFFF"
+    stroke-opacity="0.65"
+    stroke-width="9"
+    stroke-linecap="round"
+    stroke-dasharray="2 16"
+  />
+
+  <!-- Completed solid roadmap path (bottom-left -> center) -->
+  <path
+    d="M78 174 C100 174, 108 148, 128 130"
+    stroke="url(#routeDone)"
+    stroke-width="11"
+    stroke-linecap="round"
+  />
+
+  <!-- Completed milestone node (bottom-left) -->
+  <circle cx="76" cy="174" r="24" fill="#10B981" stroke="#FFFFFF" stroke-width="4.5" />
+  <path
+    d="M66 174.5 L73 181.5 L87 166.5"
+    stroke="#FFFFFF"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Current focus node (center) -->
+  <circle cx="128" cy="130" r="21" fill="#FFFFFF" fill-opacity="0.22" />
+  <circle cx="128" cy="130" r="13.5" fill="#FFFFFF" />
+  <circle cx="128" cy="130" r="6" fill="#4F46E5" />
+
+  <!-- Destination map pin (top-right) -->
+  <path
+    d="M176 52 C161.64 52 150 63.4 150 77.5 C150 94.8 171.2 111.4 174.5 113.9 C175.4 114.6 176.6 114.6 177.5 113.9 C180.8 111.4 202 94.8 202 77.5 C202 63.4 190.36 52 176 52 Z"
+    fill="url(#pinGrad)"
+  />
+  <circle cx="176" cy="77" r="10.5" fill="#4F46E5" />
+
+  <!-- AI four-point sparkle (top-left) -->
+  <path
+    d="M78 62 L81.8 73.2 L93 77 L81.8 80.8 L78 92 L74.2 80.8 L63 77 L74.2 73.2 Z"
+    fill="#FDE68A"
+  />
+  <circle cx="99" cy="64" r="3.5" fill="#C7D2FE" />
+</svg>

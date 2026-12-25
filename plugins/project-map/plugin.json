@@ -1,0 +1,21 @@
+{
+  "name": "project-map",
+  "displayName": "Project Map Tracker",
+  "description": "在所有项目中自动读取并维护 PROJECT_MAP.md 项目地图，与本地 AI-Center 联动追踪全局进展、当前聚焦与阻塞卡点。",
+  "logo": "assets/logo.svg",
+  "version": "1.0.0",
+  "author": {
+    "name": "whathegithub",
+    "url": "https://github.com/whathegithub"
+  },
+  "homepage": "https://github.com/whathegithub/AI-Center",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/whathegithub/AI-Center.git"
+  },
+  "suggestedPrompts": [
+    "为当前项目初始化或刷新 PROJECT_MAP.md 项目地图",
+    "总结当前项目地图里的进展与下一步计划",
+    "把刚完成的改动同步更新到当前项目的 PROJECT_MAP.md"
+  ]
+}

@@ -87,6 +87,46 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'update_project_map',
+    description:
+      '更新被监控项目根目录下的 PROJECT_MAP.md（作为唯一事实来源），并立即同步到 AI-Center 看板与时间线。可传结构化字段（focus/overview/modules/nextSteps/blockers/decisions）或完整 markdown。严禁包含密钥或 Token 明文。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: '项目根目录绝对路径' },
+        markdown: {
+          type: 'string',
+          description: '可选：直接传入完整的 PROJECT_MAP.md 原文（若提供则优先使用）',
+        },
+        stage: {
+          type: 'string',
+          enum: ['ready', 'wip', 'experiment', 'shelved'],
+          description: '可选：项目阶段',
+        },
+        progress: { type: 'number', description: '可选：0-100 进度百分比' },
+        focus: { type: 'string', description: '可选：当前聚焦的核心事项（一句话）' },
+        overview: { type: 'string', description: '可选：一句话状态概述' },
+        modules: {
+          type: 'array',
+          description: '可选：模块进展列表',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              status: { type: 'string', enum: ['done', 'in_progress', 'blocked', 'todo'] },
+              detail: { type: 'string' },
+            },
+            required: ['name', 'status'],
+          },
+        },
+        nextSteps: { type: 'array', items: { type: 'string' }, description: '可选：下一步列表' },
+        blockers: { type: 'array', items: { type: 'string' }, description: '可选：当前阻塞列表' },
+        decisions: { type: 'array', items: { type: 'string' }, description: '可选：关键决策/避坑列表' },
+      },
+      required: ['projectPath'],
+    },
+  },
+  {
     name: 'report_runtime',
     description:
       '主动上报项目当前本地服务运行状态（running/stopped、访问地址或端口），无需依赖端口扫描。',
@@ -219,6 +259,35 @@ export async function callMcpTool(
           return textResult(String(data.error ?? `更新待办失败 (${status})`), true);
         }
         return textResult(`已${data.updated ? '更新' : '添加'}前置待办「${label}」。`);
+      }
+
+      case 'update_project_map': {
+        const body: Record<string, unknown> = { path: projectPath };
+        for (const key of [
+          'markdown',
+          'stage',
+          'progress',
+          'focus',
+          'overview',
+          'modules',
+          'nextSteps',
+          'blockers',
+          'decisions',
+        ] as const) {
+          if (args[key] !== undefined) {
+            body[key] = args[key];
+          }
+        }
+        const { status, data } = await callApi(serverUrl, '/api/mcp/project-map', body);
+        if (status === 404 && data.registered === false) {
+          return textResult(String(data.error ?? '该项目尚未在 AI-Center 收录，已忽略。'));
+        }
+        if (status >= 400) {
+          return textResult(String(data.error ?? `更新项目地图失败 (${status})`), true);
+        }
+        return textResult(
+          `已更新 ${String(data.file ?? 'PROJECT_MAP.md')} 并同步到 AI-Center 看板。`,
+        );
       }
 
       case 'report_runtime': {

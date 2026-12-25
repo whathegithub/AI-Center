@@ -6,6 +6,7 @@ import type {
   GitCommitInfo,
   GitSnapshot,
   ManifestSnapshot,
+  ProjectMapSnapshot,
 } from '../types.js';
 import { isAncestor } from '../collectors/git.js';
 
@@ -312,6 +313,100 @@ export function diffFileTreeSnapshots(
         modified: modified.slice(0, 50),
         deleted: deleted.slice(0, 50),
         total,
+      },
+    },
+  ];
+}
+
+export function diffProjectMapSnapshots(
+  prev: ProjectMapSnapshot,
+  next: ProjectMapSnapshot,
+  now: number,
+): CandidateEvent[] {
+  if (!next.exists || !next.hash) return [];
+  if (prev.exists && prev.hash === next.hash) return [];
+
+  const file = next.file ?? 'PROJECT_MAP.md';
+  if (!prev.exists) {
+    const modHint = next.counts.total > 0 ? `，共 ${next.counts.total} 个模块` : '';
+    return [
+      {
+        type: 'project_map_updated',
+        dedupeKey: `project_map:created:${next.hash}`,
+        occurredAt: now,
+        detectedAt: now,
+        backfill: false,
+        title: `建立项目地图（${file}${modHint}）`,
+        payload: {
+          file,
+          hash: next.hash,
+          action: 'created',
+          progress: next.progress,
+          focus: next.focus,
+          counts: next.counts,
+        },
+      },
+    ];
+  }
+
+  const prevByName = new Map(
+    prev.modules.map((m) => [m.name.trim().toLowerCase(), m] as const),
+  );
+  const completed: string[] = [];
+  const started: string[] = [];
+  const blocked: string[] = [];
+  const added: string[] = [];
+
+  for (const mod of next.modules) {
+    const old = prevByName.get(mod.name.trim().toLowerCase());
+    if (!old) {
+      added.push(mod.name);
+      if (mod.status === 'done') completed.push(mod.name);
+      else if (mod.status === 'blocked') blocked.push(mod.name);
+    } else if (old.status !== mod.status) {
+      if (mod.status === 'done') completed.push(mod.name);
+      else if (mod.status === 'blocked') blocked.push(mod.name);
+      else if (mod.status === 'in_progress') started.push(mod.name);
+    }
+  }
+
+  const focusChanged = Boolean(next.focus && next.focus !== prev.focus);
+  const summaryParts: string[] = [];
+  if (completed.length > 0) summaryParts.push(`完成「${completed.slice(0, 2).join('、')}」`);
+  if (blocked.length > 0) summaryParts.push(`新增卡点「${blocked.slice(0, 2).join('、')}」`);
+  if (started.length > 0) summaryParts.push(`推进「${started.slice(0, 2).join('、')}」`);
+  if (completed.length === 0 && blocked.length === 0 && started.length === 0 && added.length > 0) {
+    summaryParts.push(`新增模块「${added.slice(0, 2).join('、')}」`);
+  }
+  if (focusChanged && next.focus) {
+    summaryParts.push(`聚焦：${next.focus.slice(0, 40)}`);
+  }
+
+  const title =
+    summaryParts.length > 0
+      ? `项目地图更新：${summaryParts.join('；')}`
+      : `更新了项目地图（${file}）`;
+
+  return [
+    {
+      type: 'project_map_updated',
+      dedupeKey: `project_map:${next.hash}:${now}`,
+      occurredAt: now,
+      detectedAt: now,
+      backfill: false,
+      title,
+      payload: {
+        file,
+        hash: next.hash,
+        action: 'updated',
+        completed,
+        started,
+        blocked,
+        added,
+        focus: next.focus,
+        prevProgress: prev.progress,
+        progress: next.progress,
+        counts: next.counts,
       },
     },
   ];

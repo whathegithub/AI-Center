@@ -9,12 +9,14 @@ import type {
   FileTreeSnapshot,
   GitSnapshot,
   ManifestSnapshot,
+  ProjectMapSnapshot,
   ProjectRow,
 } from '../types.js';
 import { collectChangelogSnapshot } from './changelog.js';
 import { collectFileTreeSnapshot } from './filetree.js';
 import { collectGitSnapshot } from './git.js';
 import { collectManifestSnapshot } from './manifest.js';
+import { collectProjectMapSnapshot } from './projectMap.js';
 import { ProjectWatcherManager } from './watcher.js';
 import {
   buildBaselineGitEvents,
@@ -22,6 +24,7 @@ import {
   diffFileTreeSnapshots,
   diffGitSnapshots,
   diffManifestSnapshots,
+  diffProjectMapSnapshots,
   type CandidateEvent,
 } from '../diff/index.js';
 import { detectProjectStack, extractProjectSummary } from '../dossier/identity.js';
@@ -324,6 +327,7 @@ export class CollectionScheduler {
     const prevManifest = this.readSnapshot<ManifestSnapshot>(projectId, 'manifest');
     const prevChangelog = this.readSnapshot<ChangelogSnapshot>(projectId, 'changelog');
     const prevFileTree = this.readSnapshot<FileTreeSnapshot>(projectId, 'filetree');
+    const prevProjectMap = this.readSnapshot<ProjectMapSnapshot>(projectId, 'project_map');
 
     const effectiveBaseline = isBaseline || (!prevGit && !prevManifest && !prevFileTree);
 
@@ -334,6 +338,7 @@ export class CollectionScheduler {
     });
     const nextManifest = collectManifestSnapshot(project.path);
     const nextChangelog = collectChangelogSnapshot(project.path);
+    const nextProjectMap = collectProjectMapSnapshot(project.path);
     const nextFileTree = nextGit.isRepo
       ? undefined
       : await collectFileTreeSnapshot(project.path, settings.ignores, prevFileTree);
@@ -352,6 +357,32 @@ export class CollectionScheduler {
       if (prevChangelog) {
         candidates.push(...diffChangelogSnapshots(prevChangelog, nextChangelog, now));
       }
+      if (prevProjectMap) {
+        candidates.push(...diffProjectMapSnapshots(prevProjectMap, nextProjectMap, now));
+      } else if (nextProjectMap.exists) {
+        candidates.push(
+          ...diffProjectMapSnapshots(
+            {
+              exists: false,
+              file: null,
+              hash: null,
+              mtimeMs: null,
+              stage: null,
+              progress: null,
+              focus: null,
+              updatedAtText: null,
+              overview: null,
+              modules: [],
+              nextSteps: [],
+              blockers: [],
+              decisions: [],
+              counts: { done: 0, inProgress: 0, blocked: 0, todo: 0, total: 0 },
+            },
+            nextProjectMap,
+            now,
+          ),
+        );
+      }
       if (!nextGit.isRepo && prevFileTree && nextFileTree) {
         candidates.push(...diffFileTreeSnapshots(prevFileTree, nextFileTree, now));
       }
@@ -363,6 +394,7 @@ export class CollectionScheduler {
     this.writeSnapshot(projectId, 'git', now, gitToStore);
     this.writeSnapshot(projectId, 'manifest', now, nextManifest);
     this.writeSnapshot(projectId, 'changelog', now, nextChangelog);
+    this.writeSnapshot(projectId, 'project_map', now, nextProjectMap);
     if (nextFileTree) {
       this.writeSnapshot(projectId, 'filetree', now, nextFileTree);
     }
@@ -399,19 +431,31 @@ export class CollectionScheduler {
       now,
       projectId,
     );
+    const projectMapTokens = nextProjectMap.exists
+      ? [
+          nextProjectMap.focus ?? '',
+          nextProjectMap.overview ?? '',
+          ...nextProjectMap.modules.map((m) => `${m.name} ${m.detail ?? ''}`),
+        ].join(' ')
+      : '';
+
     upsertSearchEntry(
       this.db,
       'project',
       projectId,
       projectId,
       nextLastActive,
-      `${project.name} ${summary ?? ''} ${stack.join(' ')}`,
+      `${project.name} ${summary ?? ''} ${stack.join(' ')} ${projectMapTokens}`,
     );
+
+    const projectMapChanged =
+      prevProjectMap?.exists !== nextProjectMap.exists ||
+      prevProjectMap?.hash !== nextProjectMap.hash;
 
     if (insertedCount > 0) {
       recomputeWorkSessions(this.db, projectId, settings.sessionGapMinutes, now);
       this.sse.broadcast('events_added', { projectId, count: insertedCount });
-    } else if (effectiveBaseline) {
+    } else if (effectiveBaseline || projectMapChanged) {
       this.sse.broadcast('project_updated', { projectId });
     }
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Check, Copy, Plug, Save, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, Map as MapIcon, Plug, Save, X } from 'lucide-react';
 import {
   api,
   copyTextToClipboard,
@@ -16,7 +16,7 @@ export function SettingsModal({ onClose }: Props) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [mcpInfo, setMcpInfo] = useState<McpInfo | null>(null);
-  const [copiedMcp, setCopiedMcp] = useState<'json' | 'rule' | null>(null);
+  const [copiedMcp, setCopiedMcp] = useState<'json' | 'rule' | 'mapRule' | null>(null);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [clearKey, setClearKey] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -28,7 +28,7 @@ export function SettingsModal({ onClose }: Props) {
     void api.getMcpInfo().then(setMcpInfo).catch(() => {});
   }, []);
 
-  const copyMcp = async (kind: 'json' | 'rule', text: string) => {
+  const copyMcp = async (kind: 'json' | 'rule' | 'mapRule', text: string) => {
     const ok = await copyTextToClipboard(text);
     if (ok) {
       setCopiedMcp(kind);
@@ -281,43 +281,70 @@ export function SettingsModal({ onClose }: Props) {
           )}
 
           {mcpInfo && (
-            <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-500/[0.06] p-3.5 space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100">
-                    <Plug className="w-3.5 h-3.5 text-indigo-500" />
-                    MCP 主动接入（全局配置一次）
+            <div className="space-y-3">
+              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/40 dark:bg-emerald-500/[0.06] p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100">
+                      <MapIcon className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Project Map 全局规则（无需 MCP 也能自动追踪）
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      贴到全局 User Rules / CLAUDE.md / AGENTS.md：每个项目各自维护根目录的 <code>PROJECT_MAP.md</code>（或 <code>.ai/PROJECT_MAP.md</code>），AI-Center 自动监听解析并生成进展时间线。
+                    </p>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400 mt-0.5">
-                    粘贴到 Cursor / Claude Code 全局 MCP 配置，即可让 AI 主动拉取上下文并回写进展、坑点与待办。
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void copyMcp('mapRule', mcpInfo.projectMapRuleSnippet)}
+                    className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                  >
+                    {copiedMcp === 'mapRule' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedMcp === 'mapRule' ? '已复制' : '复制地图规则'}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void copyMcp('json', mcpInfo.configJson)}
-                  className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                >
-                  {copiedMcp === 'json' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  {copiedMcp === 'json' ? '已复制' : '复制 JSON'}
-                </button>
+                <pre className="rounded-lg bg-zinc-950 text-zinc-100 p-2.5 font-mono text-[10.5px] overflow-x-auto leading-relaxed whitespace-pre-wrap">
+                  {mcpInfo.projectMapRuleSnippet}
+                </pre>
               </div>
-              <pre className="rounded-lg bg-zinc-950 text-zinc-100 p-2.5 font-mono text-[10.5px] overflow-x-auto leading-relaxed">
-                {mcpInfo.configJson}
-              </pre>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-                <span>不想往项目仓库写文件？可把 4 行约定放进全局 User Rules / CLAUDE.md：</span>
-                <button
-                  type="button"
-                  onClick={() => void copyMcp('rule', mcpInfo.globalRuleSnippet)}
-                  className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-[10.5px] text-zinc-700 dark:text-zinc-200 cursor-pointer"
-                >
-                  {copiedMcp === 'rule' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
-                  {copiedMcp === 'rule' ? '已复制' : '复制全局规则'}
-                </button>
+
+              <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-500/[0.06] p-3.5 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100">
+                      <Plug className="w-3.5 h-3.5 text-indigo-500" />
+                      MCP 主动接入（全局配置一次，可选增强）
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400 mt-0.5">
+                      粘贴到 Cursor / Claude Code 全局 MCP 配置，即可让 AI 主动拉取上下文、更新项目地图并回写进展、坑点与待办。
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyMcp('json', mcpInfo.configJson)}
+                    className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                  >
+                    {copiedMcp === 'json' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copiedMcp === 'json' ? '已复制' : '复制 JSON'}
+                  </button>
+                </div>
+                <pre className="rounded-lg bg-zinc-950 text-zinc-100 p-2.5 font-mono text-[10.5px] overflow-x-auto leading-relaxed">
+                  {mcpInfo.configJson}
+                </pre>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  <span>含 Project Map + MCP 的合并版全局规则：</span>
+                  <button
+                    type="button"
+                    onClick={() => void copyMcp('rule', mcpInfo.globalRuleSnippet)}
+                    className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-[10.5px] text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                  >
+                    {copiedMcp === 'rule' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                    {copiedMcp === 'rule' ? '已复制' : '复制合并规则'}
+                  </button>
+                </div>
+                <p className="text-[10.5px] text-zinc-400 leading-relaxed">
+                  工具清单：<code>get_project_context</code>、<code>update_project_map</code>、<code>report_progress</code>、<code>report_note</code>、<code>report_checklist_item</code>、<code>report_runtime</code>（未收录项目自动忽略，已拦截疑似密钥明文）。
+                </p>
               </div>
-              <p className="text-[10.5px] text-zinc-400 leading-relaxed">
-                工具清单：<code>get_project_context</code>、<code>report_progress</code>、<code>report_note</code>、<code>report_checklist_item</code>、<code>report_runtime</code>（未收录项目自动忽略，已拦截疑似密钥明文）。
-              </p>
             </div>
           )}
         </div>

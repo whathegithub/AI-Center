@@ -11,6 +11,11 @@ import {
   upsertSearchEntry,
 } from '../db/schema.js';
 import { analyzeProject } from '../analyzer/index.js';
+import {
+  collectProjectMapSnapshot,
+  findAndReadProjectMap,
+  renderProjectMapMarkdown,
+} from '../collectors/projectMap.js';
 import type { CollectionScheduler } from '../collectors/scheduler.js';
 import {
   buildConfigBoard,
@@ -21,7 +26,11 @@ import {
   buildGlobalRuleSnippet,
   buildMcpConfigJson,
   buildProjectContextMarkdown,
+  buildProjectMapInitPrompt,
+  buildProjectMapRuleSnippet,
+  buildProjectMapStarter,
   containsLikelySecret,
+  PROJECT_MAP_FILE_NAME,
   syncContextToProject,
   syncMcpProtocolToProject,
 } from '../context.js';
@@ -54,6 +63,7 @@ import type {
   ProjectAIProfileDTO,
   ProjectCommandDTO,
   ProjectDTO,
+  ProjectMapSnapshot,
   ProjectRow,
   RootRow,
   WorkSessionDTO,
@@ -129,6 +139,12 @@ function buildProjectDTO(
     row.id,
   );
   const gitSnap = parseJson<GitSnapshot | null>(gitSnapRow?.payload, null);
+  const projectMapSnapRow = db.get<{ payload: string }>(
+    "SELECT payload FROM snapshots WHERE project_id = ? AND collector = 'project_map'",
+    row.id,
+  );
+  const parsedProjectMap = parseJson<ProjectMapSnapshot | null>(projectMapSnapRow?.payload, null);
+  const projectMap = parsedProjectMap?.exists ? parsedProjectMap : null;
   const latestCommitRow = db.get<EventRow>(
     "SELECT * FROM events WHERE project_id = ? AND type = 'commit' ORDER BY occurred_at DESC LIMIT 1",
     row.id,
@@ -196,6 +212,7 @@ function buildProjectDTO(
     degradedWatcher: scheduler.isWatcherDegraded(row.id),
     runtime: runner.getState(row.id),
     reportedRuntime: runner.getExternalRuntime(row.id),
+    projectMap,
   };
 }
 
@@ -770,6 +787,66 @@ export function registerApiRoutes(
     }
   });
 
+  // Per-project Project Map (read live from the monitored project's own directory)
+  app.get('/api/projects/:id/project-map', (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+
+    const settings = loadSettings(db);
+    const project = buildProjectDTO(db, scheduler, runner, existing, settings.stalledDays);
+    const rawFile = existing.path_state === 'ok' ? findAndReadProjectMap(existing.path) : null;
+    const map =
+      existing.path_state === 'ok'
+        ? collectProjectMapSnapshot(existing.path)
+        : project.projectMap;
+
+    return {
+      map,
+      raw: rawFile?.content ?? null,
+      template: buildProjectMapStarter(project),
+      initPrompt: buildProjectMapInitPrompt(project),
+    };
+  });
+
+  const initProjectMapSchema = z.object({
+    location: z.enum(['root', 'dot_ai']).default('root'),
+    overwrite: z.boolean().default(false),
+  });
+
+  app.post('/api/projects/:id/project-map/init', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = db.get<ProjectRow>('SELECT * FROM projects WHERE id = ?', id);
+    if (!existing) return reply.code(404).send({ error: '项目不存在' });
+    const parsed = initProjectMapSchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: '参数无效' });
+
+    if (!fs.existsSync(existing.path) || !fs.statSync(existing.path).isDirectory()) {
+      return reply.code(400).send({ error: '项目目录不存在，无法初始化项目地图' });
+    }
+
+    const currentRaw = findAndReadProjectMap(existing.path);
+    if (currentRaw && !parsed.data.overwrite) {
+      return reply.code(409).send({
+        error: `该项目已存在 ${currentRaw.file}，未覆盖。`,
+        file: currentRaw.file,
+      });
+    }
+
+    const settings = loadSettings(db);
+    const project = buildProjectDTO(db, scheduler, runner, existing, settings.stalledDays);
+    const starter = buildProjectMapStarter(project);
+    const relFile =
+      parsed.data.location === 'dot_ai' ? `.ai/${PROJECT_MAP_FILE_NAME}` : PROJECT_MAP_FILE_NAME;
+    const targetPath = path.join(existing.path, ...relFile.split('/'));
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, starter, 'utf8');
+
+    await scheduler.collectProject(existing.id, false);
+    const map = collectProjectMapSnapshot(existing.path);
+    return { ok: true, file: relFile, targetPath, map, raw: starter };
+  });
+
   // -------------------------------------------------------------------------
   // MCP & External Runtime Push Integration (local-only, by normalized path)
   // -------------------------------------------------------------------------
@@ -784,12 +861,14 @@ export function registerApiRoutes(
     const mcpEntryPath = path.join(PROJECT_ROOT, 'dist', 'server', 'mcp.js');
     const configJson = buildMcpConfigJson(mcpEntryPath, serverUrl);
     const globalRuleSnippet = buildGlobalRuleSnippet();
+    const projectMapRuleSnippet = buildProjectMapRuleSnippet();
     const runtimeCurlSnippet = `curl -fsS -X POST ${serverUrl}/api/runtime/report -H "Content-Type: application/json" -d "{\\"path\\":\\"$(pwd)\\",\\"status\\":\\"running\\",\\"url\\":\\"http://127.0.0.1:3000\\"}" >/dev/null 2>&1 || true`;
     return {
       mcpEntryPath,
       serverUrl,
       configJson,
       globalRuleSnippet,
+      projectMapRuleSnippet,
       runtimeCurlSnippet,
     };
   });
@@ -959,6 +1038,81 @@ export function registerApiRoutes(
       itemId,
       updated: existingIdx >= 0,
     };
+  });
+
+  const mcpProjectMapSchema = z.object({
+    path: z.string().min(1).max(1000),
+    markdown: z.string().max(64_000).optional(),
+    stage: z.enum(['ready', 'wip', 'experiment', 'shelved']).optional(),
+    progress: z.number().min(0).max(100).optional(),
+    focus: z.string().max(240).optional(),
+    overview: z.string().max(600).optional(),
+    modules: z
+      .array(
+        z.object({
+          name: z.string().trim().min(1).max(120),
+          status: z.enum(['done', 'in_progress', 'blocked', 'todo']),
+          detail: z.string().max(300).optional(),
+        }),
+      )
+      .max(40)
+      .optional(),
+    nextSteps: z.array(z.string().trim().min(1).max(300)).max(8).optional(),
+    blockers: z.array(z.string().trim().min(1).max(300)).max(8).optional(),
+    decisions: z.array(z.string().trim().min(1).max(300)).max(8).optional(),
+  });
+
+  app.post('/api/mcp/project-map', async (req, reply) => {
+    const parsed = mcpProjectMapSchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: '项目地图参数无效' });
+
+    const row = findProjectByPath(parsed.data.path);
+    if (!row) {
+      return reply.code(404).send({
+        registered: false,
+        error: '该项目尚未在 AI-Center 收录，已忽略。',
+      });
+    }
+    if (!fs.existsSync(row.path) || !fs.statSync(row.path).isDirectory()) {
+      return reply.code(400).send({ error: '项目目录不存在，无法写入项目地图' });
+    }
+
+    const content = parsed.data.markdown?.trim()
+      ? `${parsed.data.markdown.trimEnd()}\n`
+      : renderProjectMapMarkdown({
+          projectName: row.name,
+          stage: parsed.data.stage ?? row.stage,
+          progress: parsed.data.progress ?? null,
+          focus: parsed.data.focus ?? null,
+          overview: parsed.data.overview ?? row.summary,
+          modules: parsed.data.modules?.map((m) => ({
+            name: m.name,
+            status: m.status,
+            detail: m.detail?.trim() || null,
+          })),
+          nextSteps: parsed.data.nextSteps,
+          blockers: parsed.data.blockers,
+          decisions: parsed.data.decisions,
+        });
+
+    if (containsLikelySecret(content)) {
+      return reply
+        .code(400)
+        .send({ error: '检测到疑似密钥或 Token 明文，已拒绝写入项目地图。' });
+    }
+
+    const existingRaw = findAndReadProjectMap(row.path);
+    const relFile = existingRaw?.file ?? PROJECT_MAP_FILE_NAME;
+    const targetPath = existingRaw?.fullPath ?? path.join(row.path, PROJECT_MAP_FILE_NAME);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, content, 'utf8');
+
+    const now = Date.now();
+    db.run('UPDATE projects SET last_active_at = ?, updated_at = ? WHERE id = ?', now, now, row.id);
+    await scheduler.collectProject(row.id, false);
+    const map = collectProjectMapSnapshot(row.path);
+
+    return { ok: true, registered: true, projectId: row.id, file: relFile, map };
   });
 
   const runtimeReportSchema = z.object({

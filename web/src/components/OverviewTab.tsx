@@ -27,6 +27,7 @@ import {
   type Dossier,
   type DrawerTab,
 } from '../api';
+import { ProjectMapCard } from './ProjectMapCard';
 
 interface Props {
   dossier: Dossier;
@@ -420,6 +421,9 @@ export function OverviewTab({
           )}
         </div>
       </section>
+
+      {/* 2.5. 项目地图（读取自被监控项目自己的 PROJECT_MAP.md） */}
+      <ProjectMapCard project={project} onRefreshAll={onRefreshAll} onError={onError} />
 
       {/* 3. 30 秒 Runbook */}
       <section className="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 p-4 space-y-4">

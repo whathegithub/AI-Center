@@ -24,6 +24,7 @@
 ## 核心特点
 
 - **作品展架卡片墙**：支持按阶段（已完成 / 开发中 / 实验 / 搁置）与「运行中」状态筛选，提供深色 / 浅色主题切换与 `⌘K` / `Ctrl+K` 快捷搜索。
+- **项目地图（`PROJECT_MAP.md`）可视化追踪**：每个被监控项目各自维护一份结构化 `PROJECT_MAP.md`（或 `.ai/PROJECT_MAP.md`），AI-Center 自动监听解析并在卡片与详情抽屉中展示模块进度条、当前聚焦、阻塞卡点、下一步计划与快照 Diff 演变时间线；同时支持通过 MCP 工具 `update_project_map` 写回同步。配套提供开箱即用的 Antigravity 全局插件（见 [`plugins/project-map/`](./plugins/project-map/README.md)）。
 - **一键启停与端口识别**：内置本地进程运行器，一键启动 / 停止项目并实时流式查看终端日志；自动提取运行端口与预览地址，同时支持检测该项目在外部终端中已监听的本地端口。
 - **快捷打开 Finder / 终端 / Cursor**：在展架卡片与详情抽屉中一键直达项目目录、系统终端或 Cursor 编辑器。
 - **项目封面与网页截图**：支持上传本地图片、剪贴板直接粘贴图片，或对本地运行中的网页一键截取封面图（无封面时自动展示渐变横幅与图标徽章）。
@@ -110,6 +111,8 @@ npm test
 AI-Center/
 ├── README.md
 ├── PLAN.md                      # 架构与数据模型设计文档
+├── plugins/
+│   └── project-map/             # 配套 Antigravity 插件（全局 PROJECT_MAP.md 协作规则 + 图标）
 ├── package.json                 # 脚本与依赖配置
 ├── vite.config.ts               # 前端构建与 /api 代理配置
 ├── tsconfig.json                # 前端 TypeScript 配置

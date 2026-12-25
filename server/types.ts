@@ -2,7 +2,7 @@ export type ProjectStatus = 'active' | 'paused' | 'archived';
 export type ProjectStage = 'ready' | 'wip' | 'experiment' | 'shelved';
 export type PathState = 'ok' | 'missing';
 export type SummarySource = 'auto' | 'manual';
-export type CollectorName = 'git' | 'manifest' | 'changelog' | 'filetree';
+export type CollectorName = 'git' | 'manifest' | 'changelog' | 'filetree' | 'project_map';
 export type NoteKind = 'progress' | 'decision' | 'abandon' | 'milestone';
 
 export type EventType =
@@ -14,6 +14,7 @@ export type EventType =
   | 'version_change'
   | 'tag_added'
   | 'changelog_updated'
+  | 'project_map_updated'
   | 'dep_added'
   | 'dep_removed'
   | 'dep_changed'
@@ -120,6 +121,7 @@ export interface ProjectDTO {
   degradedWatcher: boolean;
   runtime: ProjectRuntimeDTO;
   reportedRuntime: ReportedRuntimeDTO | null;
+  projectMap: ProjectMapSnapshot | null;
 }
 
 export type ConfigBoardTone = 'ready' | 'todo' | 'warn' | 'info';
@@ -324,4 +326,35 @@ export interface FileTreeSnapshot {
   truncated: boolean;
   totalFiles: number;
   entries: Record<string, FileTreeEntry>;
+}
+
+export type ProjectMapModuleStatus = 'done' | 'in_progress' | 'blocked' | 'todo';
+
+export interface ProjectMapModule {
+  name: string;
+  status: ProjectMapModuleStatus;
+  detail: string | null;
+}
+
+export interface ProjectMapSnapshot {
+  exists: boolean;
+  file: string | null;
+  hash: string | null;
+  mtimeMs: number | null;
+  stage: ProjectStage | null;
+  progress: number | null;
+  focus: string | null;
+  updatedAtText: string | null;
+  overview: string | null;
+  modules: ProjectMapModule[];
+  nextSteps: string[];
+  blockers: string[];
+  decisions: string[];
+  counts: {
+    done: number;
+    inProgress: number;
+    blocked: number;
+    todo: number;
+    total: number;
+  };
 }
